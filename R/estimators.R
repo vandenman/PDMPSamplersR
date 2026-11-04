@@ -77,42 +77,43 @@
 # mean (base generic)
 # ──────────────────────────────────────────────────────────────────────────────
 
+# Call a Julia estimator bridge. A NULL `chain` is left out so that Julia pools
+# all chains: PDMPSamplers.jl defines the pooling, so R and Julia give the same
+# answers. `positional` holds the positional arguments after `chains`; the
+# transform specifications, when given, follow them.
+.estimator_call <- function(fun, chains, positional = list(), specs = NULL,
+                            chain = NULL, ...) {
+  args <- c(list(fun, chains), positional)
+  if (!is.null(specs)) args <- c(args, list(specs))
+  args <- c(args, list(...))
+  if (!is.null(chain)) args$chain <- as.integer(chain)
+  do.call(.pdmpsamplers_julia_call, args)
+}
+
 #' Continuous-time mean of PDMP trace
 #'
 #' Computes the time-weighted mean from the continuous occupation measure.
 #' When \code{transforms} is supplied, returns the mean of constrained
 #' (transformed) parameters.
 #'
+#' With several chains and \code{chain = NULL}, all estimators pool the chains
+#' as one process observed for their combined time: each chain is weighted by
+#' the length of its run. PDMPSamplers.jl computes the pooled values, so they
+#' are identical in R and Julia.
+#'
 #' @param x A \code{pdmp_result} object.
 #' @param transforms Optional list of transform specifications (see
 #'   \code{\link{identity_transform}}).
-#' @param chain Integer, which chain to use, or \code{NULL} to pool across
-#'   all chains (default: \code{NULL}).
+#' @param chain Integer, which chain to use, or \code{NULL} to pool all
+#'   chains (default: \code{NULL}).
 #' @param ... Ignored.
 #'
 #' @returns Numeric vector of length \code{x$d}.
 #' @export
 mean.pdmp_result <- function(x, transforms = NULL, chain = NULL, ...) {
   .check_pdmp(x)
-  chains <- .ensure_chains(x)
-  specs  <- .transform_specs(transforms)
-
-  if (is.null(chain)) {
-    n <- length(chains)
-    result <- Reduce(`+`, lapply(seq_len(n), function(ch) {
-      if (is.null(specs))
-        .pdmpsamplers_julia_call("r_mean", chains, chain = ch)
-      else
-        .pdmpsamplers_julia_call("r_mean", chains, specs, chain = ch)
-    })) / n
-    return(result)
-  }
-
-  chain <- as.integer(chain)
-  if (is.null(specs))
-    .pdmpsamplers_julia_call("r_mean", chains, chain = chain)
-  else
-    .pdmpsamplers_julia_call("r_mean", chains, specs, chain = chain)
+  .estimator_call("r_mean", .ensure_chains(x), specs = .transform_specs(transforms),
+                  chain = chain)
 }
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -135,44 +136,17 @@ var.default <- function(x, ...) stats::var(x, ...)
 
 #' Continuous-time variance of PDMP trace
 #'
-#' When \code{chain = NULL}, the pooled variance across chains is computed
-#' as the mean of within-chain variances plus the between-chain variance
-#' of the chain means.
+#' When \code{chain = NULL}, the pooled variance is the time-weighted average
+#' of the within-chain variances plus the time-weighted spread of the chain
+#' means around the pooled mean.
 #'
 #' @inheritParams mean.pdmp_result
 #' @returns Numeric vector of length \code{x$d}.
 #' @export
 var.pdmp_result <- function(x, transforms = NULL, chain = NULL, ...) {
   .check_pdmp(x)
-  chains <- .ensure_chains(x)
-  specs  <- .transform_specs(transforms)
-
-  if (is.null(chain)) {
-    n <- length(chains)
-    chain_vars <- lapply(seq_len(n), function(ch) {
-      if (is.null(specs))
-        .pdmpsamplers_julia_call("r_var", chains, chain = ch)
-      else
-        .pdmpsamplers_julia_call("r_var", chains, specs, chain = ch)
-    })
-    mean_of_vars <- Reduce(`+`, chain_vars) / n
-    if (n > 1L) {
-      chain_means <- lapply(seq_len(n), function(ch) {
-        if (is.null(specs))
-          .pdmpsamplers_julia_call("r_mean", chains, chain = ch)
-        else
-          .pdmpsamplers_julia_call("r_mean", chains, specs, chain = ch)
-      })
-      mean_of_vars <- mean_of_vars + apply(do.call(rbind, chain_means), 2L, stats::var)
-    }
-    return(mean_of_vars)
-  }
-
-  chain <- as.integer(chain)
-  if (is.null(specs))
-    .pdmpsamplers_julia_call("r_var", chains, chain = chain)
-  else
-    .pdmpsamplers_julia_call("r_var", chains, specs, chain = chain)
+  .estimator_call("r_var", .ensure_chains(x), specs = .transform_specs(transforms),
+                  chain = chain)
 }
 
 #' Standard deviation
@@ -202,15 +176,19 @@ cov.default <- function(x, ...) stats::cov(x, ...)
 
 #' Continuous-time covariance of PDMP trace
 #'
+#' When \code{chain = NULL}, the chains are pooled as for
+#' \code{\link{var.pdmp_result}}.
+#'
 #' @param x A \code{pdmp_result} object.
-#' @param chain Integer, which chain to use (default: 1).
+#' @param chain Integer, which chain to use, or \code{NULL} to pool all
+#'   chains (default: \code{NULL}).
 #' @param ... Ignored.
 #'
 #' @returns Numeric matrix of size \code{x$d} by \code{x$d}.
 #' @export
-cov.pdmp_result <- function(x, chain = 1L, ...) {
+cov.pdmp_result <- function(x, chain = NULL, ...) {
   .check_pdmp(x)
-  .pdmpsamplers_julia_call("r_cov", .ensure_chains(x), chain = as.integer(chain))
+  .estimator_call("r_cov", .ensure_chains(x), chain = chain)
 }
 
 #' Correlation matrix
@@ -227,9 +205,9 @@ cor.default <- function(x, ...) stats::cor(x, ...)
 #' @inheritParams cov.pdmp_result
 #' @returns Numeric matrix of size \code{x$d} by \code{x$d}.
 #' @export
-cor.pdmp_result <- function(x, chain = 1L, ...) {
+cor.pdmp_result <- function(x, chain = NULL, ...) {
   .check_pdmp(x)
-  .pdmpsamplers_julia_call("r_cor", .ensure_chains(x), chain = as.integer(chain))
+  .estimator_call("r_cor", .ensure_chains(x), chain = chain)
 }
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -238,14 +216,14 @@ cor.pdmp_result <- function(x, chain = 1L, ...) {
 
 #' Continuous-time quantile of PDMP trace
 #'
-#' When \code{chain = NULL}, per-chain quantiles are averaged pointwise
-#' across chains.
+#' When \code{chain = NULL}, the quantiles are those of the pooled
+#' distribution of all chains (see \code{\link{mean.pdmp_result}}).
 #'
 #' @param x A \code{pdmp_result} object.
 #' @param probs Numeric vector of probabilities in (0, 1).
 #' @param transforms Optional list of transform specifications.
-#' @param chain Integer, which chain to use, or \code{NULL} to pool across
-#'   all chains (default: \code{NULL}).
+#' @param chain Integer, which chain to use, or \code{NULL} to pool all
+#'   chains (default: \code{NULL}).
 #' @param coordinate Integer coordinate index, or -1 for all (default: -1).
 #' @param ... Ignored.
 #'
@@ -264,46 +242,28 @@ quantile.pdmp_result <- function(x, probs, transforms = NULL, chain = NULL, coor
   specs  <- .transform_specs(transforms)
   coordinate <- as.integer(coordinate)
 
-  if (is.null(chain)) {
-    n <- length(chains)
-    result_list <- lapply(seq_len(n), function(ch) {
-      quantile.pdmp_result(x, probs = probs, transforms = transforms,
-                           chain = as.integer(ch), coordinate = coordinate, gc_interval = gc_interval)
-    })
-    pooled <- Reduce(`+`, result_list) / n
-    if (is.matrix(pooled)) rownames(pooled) <- NULL
-    return(pooled)
-  }
-
-  chain <- as.integer(chain)
-
   # Untransformed quantiles use one joint Julia sweep for all probabilities.
   # Besides avoiding duplicate sorting, the Julia bridge releases each
   # coordinate's O(number-of-events) workspace before proceeding.
   if (length(probs) > 1L) {
     if (is.null(specs)) {
-      return(.pdmpsamplers_julia_call(
-        "r_quantile", chains, as.numeric(probs), gc_interval = gc_interval,
-        chain = chain, coordinate = coordinate
-      ))
+      return(.estimator_call("r_quantile", chains, list(as.numeric(probs)),
+                             chain = chain, gc_interval = gc_interval,
+                             coordinate = coordinate))
     }
 
     # Transformed vector quantiles retain the scalar compatibility path.
     result_list <- lapply(probs, function(p) {
-      .pdmpsamplers_julia_call(
-        "r_quantile", chains, p, specs,
-        chain = chain, coordinate = coordinate
-      )
+      .estimator_call("r_quantile", chains, list(p), specs = specs,
+                      chain = chain, coordinate = coordinate)
     })
     result <- do.call(rbind, result_list)
     rownames(result) <- NULL
     return(result)
   }
 
-  if (is.null(specs))
-    .pdmpsamplers_julia_call("r_quantile", chains, probs, chain = chain, coordinate = coordinate)
-  else
-    .pdmpsamplers_julia_call("r_quantile", chains, probs, specs, chain = chain, coordinate = coordinate)
+  .estimator_call("r_quantile", chains, list(probs), specs = specs,
+                  chain = chain, coordinate = coordinate)
 }
 
 #' Continuous-time median of PDMP trace
@@ -315,23 +275,8 @@ quantile.pdmp_result <- function(x, probs, transforms = NULL, chain = NULL, coor
 #' @export
 median.pdmp_result <- function(x, na.rm = FALSE, transforms = NULL, chain = NULL, coordinate = -1L, ...) {
   .check_pdmp(x)
-  chains <- .ensure_chains(x)
-  specs  <- .transform_specs(transforms)
-  coordinate <- as.integer(coordinate)
-
-  if (is.null(chain)) {
-    n <- length(chains)
-    result <- Reduce(`+`, lapply(seq_len(n), function(ch) {
-      median.pdmp_result(x, transforms = transforms, chain = as.integer(ch), coordinate = coordinate)
-    })) / n
-    return(result)
-  }
-
-  chain <- as.integer(chain)
-  if (is.null(specs))
-    .pdmpsamplers_julia_call("r_median", chains, chain = chain, coordinate = coordinate)
-  else
-    .pdmpsamplers_julia_call("r_median", chains, specs, chain = chain, coordinate = coordinate)
+  .estimator_call("r_median", .ensure_chains(x), specs = .transform_specs(transforms),
+                  chain = chain, coordinate = as.integer(coordinate))
 }
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -351,23 +296,14 @@ median.pdmp_result <- function(x, na.rm = FALSE, transforms = NULL, chain = NULL
 ess <- function(x, ...) UseMethod("ess")
 
 #' @rdname ess
-#' @param chain Integer, which chain to use, or \code{NULL} to sum across
-#'   all chains (default: \code{NULL}).
+#' @param chain Integer, which chain to use, or \code{NULL} to pool all
+#'   chains, which sums the per-chain estimates (default: \code{NULL}).
 #' @param n_batches Integer, number of batches. 0 uses the default (default: 0).
 #' @export
 ess.pdmp_result <- function(x, chain = NULL, n_batches = 0L, ...) {
   .check_pdmp(x)
-  chains <- .ensure_chains(x)
-
-  if (is.null(chain)) {
-    n <- length(chains)
-    result <- Reduce(`+`, lapply(seq_len(n), function(ch) {
-      .pdmpsamplers_julia_call("r_ess", chains, chain = ch, n_batches = as.integer(n_batches))
-    }))
-    return(result)
-  }
-
-  .pdmpsamplers_julia_call("r_ess", chains, chain = as.integer(chain), n_batches = as.integer(n_batches))
+  .estimator_call("r_ess", .ensure_chains(x), chain = chain,
+                  n_batches = as.integer(n_batches))
 }
 
 #' Empirical CDF
@@ -386,29 +322,13 @@ cdf <- function(x, ...) UseMethod("cdf")
 #' @param q Numeric threshold.
 #' @param coordinate Integer coordinate index.
 #' @param transforms Optional list of transform specifications.
-#' @param chain Integer, which chain to use, or \code{NULL} to average
-#'   across all chains (default: \code{NULL}).
+#' @param chain Integer, which chain to use, or \code{NULL} to pool all
+#'   chains (default: \code{NULL}).
 #' @export
 cdf.pdmp_result <- function(x, q, coordinate, transforms = NULL, chain = NULL, ...) {
   .check_pdmp(x)
-  chains <- .ensure_chains(x)
-  specs  <- .transform_specs(transforms)
-  coordinate <- as.integer(coordinate)
-
-  if (is.null(chain)) {
-    n <- length(chains)
-    result <- Reduce(`+`, lapply(seq_len(n), function(ch) {
-      cdf.pdmp_result(x, q = q, coordinate = coordinate, transforms = transforms,
-                      chain = as.integer(ch))
-    })) / n
-    return(result)
-  }
-
-  chain <- as.integer(chain)
-  if (is.null(specs))
-    .pdmpsamplers_julia_call("r_cdf", chains, q, chain = chain, coordinate = coordinate)
-  else
-    .pdmpsamplers_julia_call("r_cdf", chains, q, specs, chain = chain, coordinate = coordinate)
+  .estimator_call("r_cdf", .ensure_chains(x), list(q), specs = .transform_specs(transforms),
+                  chain = chain, coordinate = as.integer(coordinate))
 }
 
 #' Marginal inclusion probabilities
@@ -424,22 +344,12 @@ cdf.pdmp_result <- function(x, q, coordinate, transforms = NULL, chain = NULL, .
 inclusion_probs <- function(x, ...) UseMethod("inclusion_probs")
 
 #' @rdname inclusion_probs
-#' @param chain Integer, which chain to use, or \code{NULL} to average
-#'   across all chains (default: \code{NULL}).
+#' @param chain Integer, which chain to use, or \code{NULL} to pool all
+#'   chains (default: \code{NULL}).
 #' @export
 inclusion_probs.pdmp_result <- function(x, chain = NULL, ...) {
   .check_pdmp(x)
-  chains <- .ensure_chains(x)
-
-  if (is.null(chain)) {
-    n <- length(chains)
-    result <- Reduce(`+`, lapply(seq_len(n), function(ch) {
-      .pdmpsamplers_julia_call("r_inclusion_probs", chains, chain = ch)
-    })) / n
-    return(result)
-  }
-
-  .pdmpsamplers_julia_call("r_inclusion_probs", chains, chain = as.integer(chain))
+  .estimator_call("r_inclusion_probs", .ensure_chains(x), chain = chain)
 }
 
 #' Discretize a PDMP trace
@@ -459,14 +369,20 @@ discretize <- function(x, ...) UseMethod("discretize")
 #' @rdname discretize
 #' @param dt Numeric time step, or NULL to use adaptive discretization based on
 #'   continuous-time ESS (default: NULL).
-#' @param chain Integer, which chain to use (default: 1).
+#' @param chain Integer, which chain to discretize. A discretization is a
+#'   single path, so it is required when there are several chains; with one
+#'   chain, \code{NULL} (the default) uses it.
 #' @export
-discretize.pdmp_result <- function(x, dt = NULL, chain = 1L, ...) {
+discretize.pdmp_result <- function(x, dt = NULL, chain = NULL, ...) {
   .check_pdmp(x)
   chains <- .ensure_chains(x)
-  chain <- as.integer(chain)
+  if (is.null(chain) && length(chains) > 1L)
+    cli::cli_abort(c(
+      "{.arg chain} is required: {.arg x} has {length(chains)} chains.",
+      "i" = "A discretization is a single path; use e.g. {.code discretize(x, chain = 1)}."
+    ))
   if (is.null(dt))
-    .pdmpsamplers_julia_call("r_discretize", chains, chain = chain)
+    .estimator_call("r_discretize", chains, chain = chain)
   else
-    .pdmpsamplers_julia_call("r_discretize", chains, dt = dt, chain = chain)
+    .estimator_call("r_discretize", chains, chain = chain, dt = dt)
 }

@@ -63,13 +63,13 @@ brm_pdmp(
 \item{adaptive_scheme}{Character string for AdaptiveBoomerang covariance
 adaptation: `"diagonal"`, `"fullrank"`, or `"lowrank"`.}
 
-\item{T}{Numeric total simulation time.}
+\item{T}{Numeric length of the main run, which starts after the warmup.}
 
 \item{t0}{Numeric start time.}
 
-\item{t_warmup}{Numeric warmup duration. Auto-set for adaptive flows.
- When subsampling is active and `t_warmup` is 0, it is automatically
-set to 20\% of the sampling time.}
+\item{t_warmup}{Numeric warmup duration, run before the main run.
+Auto-set for adaptive flows. When subsampling is active and `t_warmup`
+is 0, it is automatically set to 20\% of `T`.}
 
 \item{flow_mean}{Numeric vector for the flow reference mean, or NULL. For
 observation subsampling this is also the fixed control-variate anchor and

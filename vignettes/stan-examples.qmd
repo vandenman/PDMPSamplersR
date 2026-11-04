@@ -88,6 +88,10 @@ cover:
 4. Logistic regression
 5. A Bayesian t-test with Bayes factor computation
 
+The [shared worked examples](https://vandenman.github.io/PDMPSamplers.jl/dev/examples/stan-workflows)
+pair these R workflows with Julia code. Use that site for the maintained
+cross-language guide; this package vignette retains the R-only code and plots.
+
 ## Multivariate normal with ZigZag
 
 We start by sampling from a 5-dimensional multivariate normal
@@ -170,9 +174,9 @@ ggplot(tib, aes(x = truth, y = estimate)) +
 
 ## Spike-and-slab variable selection (Bernoulli prior)
 
-When the covariance matrix is diagonal, variable selection with sticky
-ZigZag is exact. We set different prior inclusion probabilities for each
-dimension and check recovery.
+With a diagonal covariance, independent slab release rates suffice for exact
+sticky ZigZag sampling. We set different prior inclusion probabilities for
+each dimension and check recovery.
 
 ```{r}
 #| label: spike-slab-bernoulli
@@ -217,14 +221,15 @@ ggplot(tib, aes(x = true, y = est)) +
   )
 ```
 
-### Non-diagonal covariance (biased case)
+### Non-diagonal covariance with a dependent slab
 
-When the covariance matrix is not diagonal, the spike-and-slab approach
-produces biased results because the conditional distributions change
-when variables are excluded. This is a known limitation.
+With a correlated Gaussian slab, the active-face prior changes when a
+coefficient is excluded. `dense_gaussian_slab()` supplies those conditional
+priors and the correct release rates. Passing only marginal slab densities
+would target a different distribution.
 
 ```{r}
-#| label: spike-slab-biased
+#| label: spike-slab-dependent
 set.seed(123)
 d <- 12
 mean_vec   <- rep(0, d)
@@ -242,12 +247,12 @@ result4 <- pdmp_sample_from_stanmodel(
   algorithm = "GridThinningStrategy",
   sticky = TRUE, can_stick = rep(TRUE, d),
   model_prior = bernoulli(prior_incl_prob),
-  parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix)))
+  slab_prior = dense_gaussian_slab(mean_vec, cov_matrix, coef = "x")
 )
 ```
 
 ```{r}
-#| label: spike-slab-biased-plot
+#| label: spike-slab-dependent-plot
 #| fig-width: 6
 #| fig-height: 5
 tib <- tibble(
@@ -259,7 +264,7 @@ ggplot(tib, aes(x = true, y = est)) +
   geom_abline(slope = 1, intercept = 0, color = "grey", alpha = .8) +
   geom_point() +
   labs(
-    title = "Variable selection (non-diagonal — biased)",
+    title = "Variable selection (correlated slab)",
     x = "True inclusion probability",
     y = "Estimated inclusion probability"
   )

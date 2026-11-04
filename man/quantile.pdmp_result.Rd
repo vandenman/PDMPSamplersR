@@ -21,8 +21,8 @@
 
 \item{transforms}{Optional list of transform specifications.}
 
-\item{chain}{Integer, which chain to use, or \code{NULL} to pool across
-all chains (default: \code{NULL}).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 
 \item{coordinate}{Integer coordinate index, or -1 for all (default: -1).}
 
@@ -36,6 +36,6 @@ Numeric matrix (\code{length(probs)} x d) when \code{coordinate = -1},
   or a numeric vector of length \code{length(probs)} for a single coordinate.
 }
 \description{
-When \code{chain = NULL}, per-chain quantiles are averaged pointwise
-across chains.
+When \code{chain = NULL}, the quantiles are those of the pooled
+distribution of all chains (see \code{\link{mean.pdmp_result}}).
 }

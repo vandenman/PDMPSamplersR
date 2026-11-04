@@ -1,0 +1,23 @@
+name: Documentation redirect
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  redirect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # 404.html maps old reference URLs via the shared site's generated
+      # reference-map.json and sends the three articles to worked examples.
+      - name: Redirect the former R site to the shared docs
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          clean: true
+          branch: gh-pages
+          folder: site-redirect

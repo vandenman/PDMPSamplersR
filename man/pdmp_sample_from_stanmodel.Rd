@@ -120,11 +120,14 @@ a grid-like algorithm.}
 \item{algorithm}{Character string specifying the algorithm. One of
 "ThinningStrategy", "GridThinningStrategy", or "RootsPoissonStrategy".}
 
-\item{T}{Numeric, total sampling time (default: 50000).}
+\item{T}{Numeric, length of the main run in PDMP time units (default: 50000).
+The main run starts after the warmup, and only it is used in summaries.}
 
 \item{t0}{Numeric, initial time (default: 0.0).}
 
-\item{t_warmup}{Numeric, warmup time (default: 0.0). Events during warmup are discarded.}
+\item{t_warmup}{Numeric, length of the warmup, which runs before the main
+run (default: 0.0). Events during warmup are discarded. The run covers
+time \code{t0} to \code{t0 + t_warmup + T}.}
 
 \item{warmup_adaptation_interval}{Nonnegative time between dynamics
 adaptation attempts during warmup. `NULL` uses ten equally spaced warmup

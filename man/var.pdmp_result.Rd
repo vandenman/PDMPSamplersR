@@ -12,8 +12,8 @@
 \item{transforms}{Optional list of transform specifications (see
 \code{\link{identity_transform}}).}
 
-\item{chain}{Integer, which chain to use, or \code{NULL} to pool across
-all chains (default: \code{NULL}).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 
 \item{...}{Ignored.}
 }
@@ -21,7 +21,7 @@ all chains (default: \code{NULL}).}
 Numeric vector of length \code{x$d}.
 }
 \description{
-When \code{chain = NULL}, the pooled variance across chains is computed
-as the mean of within-chain variances plus the between-chain variance
-of the chain means.
+When \code{chain = NULL}, the pooled variance is the time-weighted average
+of the within-chain variances plus the time-weighted spread of the chain
+means around the pooled mean.
 }

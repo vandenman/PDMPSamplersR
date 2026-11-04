@@ -614,7 +614,7 @@ function _bridge_trace_storage(directory, buffer_events, T, online_summaries=not
     return PDMPSamplers.StreamingTraceStorage(directory; buffer_events,
         write_events=enabled ? Bool(_rget(online_summaries, :write_events)) : true,
         online_batches=batches,
-        online_end_time=batches > 0 ? Float64(T) : NaN,
+        online_duration=batches > 0 ? Float64(T) : NaN,
         online_grid_spacing=enabled ? Float64(coalesce(_rget(online_summaries, :grid_spacing), NaN)) : NaN,
         online_warmup_batches=enabled ? Int(_control_value(online_summaries, :warmup_batches, 0)) : 0)
 end
@@ -672,25 +672,28 @@ end
 # Bridge functions for R-side estimators
 # ──────────────────────────────────────────────────────────────────────────────
 
-function r_discretize(chains::PDMPChains; dt::Union{Float64, Nothing} = nothing, chain::Int = 1)
-    trace = chains.traces[chain]
+# `chain = nothing` (R's `chain = NULL`) pools all chains; PDMPSamplers.jl
+# defines the pooling, so R and Julia give identical results.
+const _ChainArg = Union{Nothing, Int}
+
+function r_discretize(chains::PDMPChains; dt::Union{Float64, Nothing} = nothing, chain::_ChainArg = nothing)
     if isnothing(dt)
-        dt, _, _ = adaptive_dt(trace)
+        dt, _, _ = adaptive_dt(chains; chain)
     end
-    return Matrix(PDMPDiscretize(trace, dt))
+    return Matrix(PDMPDiscretize(chains, dt; chain))
 end
 
-r_mean(chains::PDMPChains; chain::Int = 1) = Statistics.mean(chains; chain)
-r_var(chains::PDMPChains; chain::Int = 1)  = Statistics.var(chains; chain)
-r_cov(chains::PDMPChains; chain::Int = 1)  = Statistics.cov(chains; chain)
-r_cor(chains::PDMPChains; chain::Int = 1)  = Statistics.cor(chains; chain)
+r_mean(chains::PDMPChains; chain::_ChainArg = nothing) = Statistics.mean(chains; chain)
+r_var(chains::PDMPChains; chain::_ChainArg = nothing)  = Statistics.var(chains; chain)
+r_cov(chains::PDMPChains; chain::_ChainArg = nothing)  = Statistics.cov(chains; chain)
+r_cor(chains::PDMPChains; chain::_ChainArg = nothing)  = Statistics.cor(chains; chain)
 
-function r_quantile(chains::PDMPChains, p::Float64; chain::Int = 1, coordinate::Int = -1)
+function r_quantile(chains::PDMPChains, p::Float64; chain::_ChainArg = nothing, coordinate::Int = -1)
     Statistics.quantile(chains, p; chain, coordinate)
 end
 
 """
-    r_quantile(chains, probabilities; chain=1, coordinate=-1)
+    r_quantile(chains, probabilities; chain=nothing, coordinate=-1)
 
 Compute several quantiles in one position-domain sweep per coordinate.  The
 scalar R bridge historically repeated the complete sweep for every requested
@@ -700,18 +703,17 @@ workspace before moving to the next coordinate so peak memory is bounded by
 one marginal rather than by the full parameter dimension.
 """
 function r_quantile(chains::PDMPChains, p::AbstractVector{<:Real};
-        chain::Int = 1, coordinate::Int = -1, gc_interval::Int=16)
+        chain::_ChainArg = nothing, coordinate::Int = -1, gc_interval::Int=16)
     gc_interval >= 1 || throw(ArgumentError("gc_interval must be positive"))
-    trace = chains.traces[chain]
     probabilities = collect(Float64, p)
     if coordinate != -1
-        return Statistics.quantile(trace, probabilities; coordinate)
+        return Statistics.quantile(chains, probabilities; coordinate, chain)
     end
 
-    d = length(first(trace).position)
+    d = length(first(chains.traces[1]).position)
     result = Matrix{Float64}(undef, length(probabilities), d)
     for j in 1:d
-        result[:, j] .= Statistics.quantile(trace, probabilities; coordinate=j)
+        result[:, j] .= Statistics.quantile(chains, probabilities; coordinate=j, chain)
         # Sweep events can be O(length(trace)) and are not reused by another
         # coordinate.  An explicit incremental collection prevents them from
         # accumulating until the enclosing all-coordinate call returns.
@@ -720,15 +722,15 @@ function r_quantile(chains::PDMPChains, p::AbstractVector{<:Real};
     return result
 end
 
-function r_median(chains::PDMPChains; chain::Int = 1, coordinate::Int = -1)
-    Statistics.median(chains.traces[chain]; coordinate)
+function r_median(chains::PDMPChains; chain::_ChainArg = nothing, coordinate::Int = -1)
+    Statistics.median(chains; chain, coordinate)
 end
 
-function r_cdf(chains::PDMPChains, q::Float64; chain::Int = 1, coordinate::Int)
+function r_cdf(chains::PDMPChains, q::Float64; chain::_ChainArg = nothing, coordinate::Int)
     cdf(chains, q; chain, coordinate)
 end
 
-function r_ess(chains::PDMPChains; chain::Int = 1, n_batches::Int = 0)
+function r_ess(chains::PDMPChains; chain::_ChainArg = nothing, n_batches::Int = 0)
     if n_batches > 0
         ess(chains; chain, n_batches)
     else
@@ -736,7 +738,7 @@ function r_ess(chains::PDMPChains; chain::Int = 1, n_batches::Int = 0)
     end
 end
 
-r_inclusion_probs(chains::PDMPChains; chain::Int = 1) = inclusion_probs(chains; chain)
+r_inclusion_probs(chains::PDMPChains; chain::_ChainArg = nothing) = inclusion_probs(chains; chain)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Transform construction and transformed estimators
@@ -759,29 +761,29 @@ function _build_transforms(specs::AbstractVector)
     end
 end
 
-function r_mean(chains::PDMPChains, specs::AbstractVector; chain::Int = 1)
+function r_mean(chains::PDMPChains, specs::AbstractVector; chain::_ChainArg = nothing)
     transforms = _build_transforms(specs)
-    Statistics.mean(chains.traces[chain], transforms)
+    Statistics.mean(chains, transforms; chain)
 end
 
-function r_var(chains::PDMPChains, specs::AbstractVector; chain::Int = 1)
+function r_var(chains::PDMPChains, specs::AbstractVector; chain::_ChainArg = nothing)
     transforms = _build_transforms(specs)
-    Statistics.var(chains.traces[chain], transforms)
+    Statistics.var(chains, transforms; chain)
 end
 
-function r_quantile(chains::PDMPChains, p::Float64, specs::AbstractVector; chain::Int = 1, coordinate::Int = -1)
+function r_quantile(chains::PDMPChains, p::Float64, specs::AbstractVector; chain::_ChainArg = nothing, coordinate::Int = -1)
     transforms = _build_transforms(specs)
-    Statistics.quantile(chains.traces[chain], p, transforms; coordinate)
+    Statistics.quantile(chains, p, transforms; coordinate, chain)
 end
 
-function r_median(chains::PDMPChains, specs::AbstractVector; chain::Int = 1, coordinate::Int = -1)
+function r_median(chains::PDMPChains, specs::AbstractVector; chain::_ChainArg = nothing, coordinate::Int = -1)
     transforms = _build_transforms(specs)
-    Statistics.median(chains.traces[chain], transforms; coordinate)
+    Statistics.median(chains, transforms; coordinate, chain)
 end
 
-function r_cdf(chains::PDMPChains, q::Float64, specs::AbstractVector; chain::Int = 1, coordinate::Int)
+function r_cdf(chains::PDMPChains, q::Float64, specs::AbstractVector; chain::_ChainArg = nothing, coordinate::Int)
     transforms = _build_transforms(specs)
-    cdf(chains.traces[chain], q, transforms; coordinate)
+    cdf(chains, q, transforms; coordinate, chain)
 end
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -868,6 +870,25 @@ function r_chain_sparse_event_velocities(chains::PDMPChains; chain::Int)
     Float64[e.velocity for e in chains.traces[chain].events]
 end
 
+# JuliaCall converts R vectors of length one to scalars, so skeleton fields of
+# a one-dimensional model, or of a chain with a single event, can arrive as
+# numbers rather than vectors. These helpers restore the expected shapes.
+_skeleton_vector(x::AbstractVector) = Vector{Float64}(x)
+_skeleton_vector(x::Real) = [Float64(x)]
+_skeleton_ints(x::AbstractVector) = Vector{Int}(x)
+_skeleton_ints(x::Real) = [Int(x)]
+_skeleton_mask(x::AbstractVector) = BitVector(x)
+_skeleton_mask(x::Real) = BitVector([Bool(x)])
+# A d × N matrix with d = 1 or N = 1 can arrive as a vector or a number;
+# `ncol` (the number of events, N) fixes its shape.
+_skeleton_matrix(::Type{T}, x::AbstractMatrix, ncol::Integer) where {T} = Matrix{T}(x)
+_skeleton_matrix(::Type{T}, x::Union{AbstractVector,Real}, ncol::Integer) where {T} =
+    reshape(T[x...], :, ncol)
+# A covariance is a d × d matrix, or its diagonal as a vector.
+_skeleton_covariance(x::AbstractMatrix) = Matrix{Float64}(x)
+_skeleton_covariance(x::AbstractVector) = Matrix(Diagonal(Vector{Float64}(x)))
+_skeleton_covariance(x::Real) = fill(Float64(x), 1, 1)
+
 function r_from_sparse_skeleton(
         initial_times_list::AbstractVector, initial_positions_list::AbstractVector,
         initial_velocities_list::AbstractVector, event_indices_list::AbstractVector,
@@ -879,18 +900,19 @@ function r_from_sparse_skeleton(
     sizehint!(traces, n)
     for i in 1:n
         initial_time     = Float64(initial_times_list[i])
-        initial_position = Vector{Float64}(initial_positions_list[i])
-        initial_velocity = Vector{Float64}(initial_velocities_list[i])
+        initial_position = _skeleton_vector(initial_positions_list[i])
+        initial_velocity = _skeleton_vector(initial_velocities_list[i])
         d = length(initial_position)
         is_boom = Bool(is_boomerang_list[i])
-        mu = Vector{Float64}(mu_list[i])
+        mu = _skeleton_vector(mu_list[i])
         flow = is_boom ? Boomerang(I(d), mu) : ZigZag(I(d), zeros(d))
         initial_state = PDMPEvent(initial_time, initial_position, initial_velocity)
+        # a chain without events has empty lists, which stay vectors
         events = PDMPSamplers.FactorizedEvent.(
-            Int.(event_indices_list[i]),
-            Float64.(event_times_list[i]),
-            Float64.(event_positions_list[i]),
-            Float64.(event_velocities_list[i]),
+            _skeleton_ints(event_indices_list[i]),
+            _skeleton_vector(event_times_list[i]),
+            _skeleton_vector(event_positions_list[i]),
+            _skeleton_vector(event_velocities_list[i]),
         )
         push!(traces, _r_factorized_trace(events, flow, initial_state))
     end
@@ -922,27 +944,24 @@ function r_from_streaming_skeleton(directory_list::AbstractVector,
     sizehint!(traces, n); sizehint!(initial_states, n)
     sizehint!(terminal_states, n)
     for i in 1:n
-        position0 = Vector{Float64}(initial_positions_list[i])
+        position0 = _skeleton_vector(initial_positions_list[i])
         d = length(position0)
-        raw_covariance = flow_cov_list[i]
-        covariance = raw_covariance isa AbstractVector ?
-            Matrix(Diagonal(Vector{Float64}(raw_covariance))) :
-            Matrix{Float64}(raw_covariance)
+        covariance = _skeleton_covariance(flow_cov_list[i])
         precision = inv(Symmetric(covariance))
-        mu = Vector{Float64}(mu_list[i])
+        mu = _skeleton_vector(mu_list[i])
         flow = Bool(is_boomerang_list[i]) ? Boomerang(precision, mu) :
             ZigZag(I(d), zeros(d))
         initial = PDMPSamplers.PDMPTerminalState(
             Float64(initial_times_list[i]), position0,
-            Vector{Float64}(initial_velocities_list[i]),
-            Vector{Float64}(initial_stored_velocities_list[i]),
-            BitVector(initial_free_masks_list[i]), flow)
+            _skeleton_vector(initial_velocities_list[i]),
+            _skeleton_vector(initial_stored_velocities_list[i]),
+            _skeleton_mask(initial_free_masks_list[i]), flow)
         terminal = PDMPSamplers.PDMPTerminalState(
             Float64(terminal_times_list[i]),
-            Vector{Float64}(terminal_positions_list[i]),
-            Vector{Float64}(terminal_velocities_list[i]),
-            Vector{Float64}(terminal_stored_velocities_list[i]),
-            BitVector(terminal_free_masks_list[i]), flow)
+            _skeleton_vector(terminal_positions_list[i]),
+            _skeleton_vector(terminal_velocities_list[i]),
+            _skeleton_vector(terminal_stored_velocities_list[i]),
+            _skeleton_mask(terminal_free_masks_list[i]), flow)
         directory = String(directory_list[i])
         chunk_count = Int(chunk_count_list[i])
         trace = PDMPSamplers.restore_streaming_trace(directory, chunk_count,
@@ -1033,14 +1052,14 @@ function r_from_skeleton(times_list::AbstractVector, positions_list::AbstractVec
     traces = PDMPTrace[]
     sizehint!(traces, n)
     for i in 1:n
-        times      = Vector{Float64}(times_list[i])
-        positions  = Matrix{Float64}(positions_list[i])
-        velocities = Matrix{Float64}(velocities_list[i])
+        times      = _skeleton_vector(times_list[i])
+        positions  = _skeleton_matrix(Float64, positions_list[i], length(times))
+        velocities = _skeleton_matrix(Float64, velocities_list[i], length(times))
         d = size(positions, 1)
         is_boom    = Bool(is_boomerang_list[i])
         is_mutable = Bool(is_mutable_boomerang_list[i])
-        mu         = Vector{Float64}(mu_list[i])
-        covariance = Matrix{Float64}(flow_cov_list[i])
+        mu         = _skeleton_vector(mu_list[i])
+        covariance = _skeleton_covariance(flow_cov_list[i])
         precision = inv(Symmetric(covariance))
         flow = if is_mutable
             MutableBoomerang(precision, mu)
@@ -1052,7 +1071,7 @@ function r_from_skeleton(times_list::AbstractVector, positions_list::AbstractVec
         masks = if isempty(free_masks_list[i])
             nothing
         else
-            Matrix{Bool}(free_masks_list[i])
+            _skeleton_matrix(Bool, free_masks_list[i], length(times))
         end
         masks === nothing || size(masks) == size(positions) ||
             throw(DimensionMismatch("free-mask dimensions must match positions"))
@@ -1960,6 +1979,7 @@ function r_pdmp_stan_for_brms(
             incl[i] = inclusion_probs(chains; chain=i)
         end
         result["inclusion_probs"] = incl
+        result["inclusion_probs_pooled"] = inclusion_probs(chains)
     end
     return result
 end

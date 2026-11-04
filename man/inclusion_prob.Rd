@@ -17,8 +17,8 @@ inclusion_prob(x, ...)
 
 \item{...}{Ignored.}
 
-\item{chain}{Integer, which chain to extract, or `NULL` to average
-across all chains (default: `NULL`).}
+\item{chain}{Integer, which chain to extract, or `NULL` to pool all
+chains (default: `NULL`), weighting each chain by the length of its run.}
 }
 \value{
 A named numeric vector in \eqn{[0, 1]}, one entry per

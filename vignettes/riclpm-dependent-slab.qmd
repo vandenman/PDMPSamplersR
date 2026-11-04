@@ -20,6 +20,9 @@ intercept and a within-person VAR(1) process. The two cross-lagged coefficients
 form the selectable block, and `dense_gaussian_slab()` represents their full
 correlated Gaussian prior on every active face.
 
+The [shared RI-CLPM guide](https://vandenman.github.io/PDMPSamplers.jl/dev/examples/riclpm)
+uses this Stan model and the same deterministic data in both R and Julia.
+
 ## Deterministic data and sufficient statistics
 
 ```{r}

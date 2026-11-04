@@ -7,7 +7,7 @@
 \usage{
 discretize(x, ...)
 
-\method{discretize}{pdmp_result}(x, dt = NULL, chain = 1L, ...)
+\method{discretize}{pdmp_result}(x, dt = NULL, chain = NULL, ...)
 }
 \arguments{
 \item{x}{A \code{pdmp_result} object.}
@@ -17,7 +17,9 @@ discretize(x, ...)
 \item{dt}{Numeric time step, or NULL to use adaptive discretization based on
 continuous-time ESS (default: NULL).}
 
-\item{chain}{Integer, which chain to use (default: 1).}
+\item{chain}{Integer, which chain to discretize. A discretization is a
+single path, so it is required when there are several chains; with one
+chain, \code{NULL} (the default) uses it.}
 }
 \value{
 Numeric matrix (samples x dimensions).

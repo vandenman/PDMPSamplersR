@@ -248,3 +248,31 @@ test_that("typed streaming round-trip stays manifest-only and exact", {
   expect_equal(mean(restored), expected_mean, tolerance = 1e-10)
   expect_equal(var(restored), expected_var, tolerance = 1e-10)
 })
+
+# JuliaCall turns length-one R vectors into scalars, so the skeleton of a
+# one-dimensional model must still rebuild into vectors and matrices.
+test_that("one-dimensional models round-trip for every skeleton format", {
+  skip_if_no_pdmp_julia_backend()
+
+  for (flow in c("ZigZag", "BouncyParticle", "Boomerang")) {
+    pair <- .run_roundtrip(flow, d = 1)
+    orig <- pair$original
+    rel  <- pair$reloaded
+    expect_equal(mean(rel), mean(orig), tolerance = 1e-8, label = flow)
+    expect_equal(var(rel), var(orig), tolerance = 1e-8, label = flow)
+    expect_equal(quantile(rel, 0.5), quantile(orig, 0.5), tolerance = 1e-8, label = flow)
+    expect_equal(discretize(rel, dt = 1), discretize(orig, dt = 1), tolerance = 1e-8, label = flow)
+  }
+
+  directory <- tempfile("one-dim-stream-")
+  dir.create(directory)
+  streamed <- pdmp_sample(function(x) x, d = 1, flow = "ZigZag",
+    algorithm = "GridThinningStrategy", T = 50, seed = 1L, show_progress = FALSE,
+    materialize = FALSE, trace_storage = "streaming",
+    streaming_trace_directory = directory)
+  expected_mean <- mean(streamed)
+  tmp <- tempfile(fileext = ".rds")
+  on.exit(unlink(tmp), add = TRUE)
+  saveRDS(materialize(streamed), tmp)
+  expect_equal(mean(readRDS(tmp)), expected_mean, tolerance = 1e-10)
+})

@@ -19,7 +19,11 @@ remotes::install_github("vandenman/PDMPSamplersR")
 
 ## Usage
 
-After installation, you can use the R interface to call PDMP-based samplers via Julia. See the package documentation and vignettes for examples.
+After installation, use the [shared documentation](https://vandenman.github.io/PDMPSamplers.jl/dev/r)
+for setup, sampling, and results. Its [worked examples](https://vandenman.github.io/PDMPSamplers.jl/dev/examples/stan-workflows)
+show the same workflows in R and Julia. The [R function reference](https://vandenman.github.io/PDMPSamplers.jl/dev/r/reference)
+contains the help pages, also available locally with
+`?PDMPSamplersR::pdmp_sample_from_stanmodel`.
 
 ## References
 

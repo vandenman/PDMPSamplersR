@@ -54,8 +54,9 @@ test_that("validate_pdmp_params validates basic parameters", {
 
 test_that("validate_pdmp_params validates t_warmup", {
   expect_error(validate_pdmp_params(5, "ZigZag", "ThinningStrategy", 100, t_warmup = -1), "non-negative")
-  expect_error(validate_pdmp_params(5, "ZigZag", "ThinningStrategy", 100, t_warmup = 100), "less than")
-  expect_error(validate_pdmp_params(5, "ZigZag", "ThinningStrategy", 100, t_warmup = 150), "less than")
+  # T is the length of the main run, so the warmup may be longer than T
+  params <- validate_pdmp_params(5, "ZigZag", "ThinningStrategy", 100, t_warmup = 150)
+  expect_equal(params$t_warmup, 150)
 })
 
 test_that("validate_pdmp_params sets defaults correctly", {

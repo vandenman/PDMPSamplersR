@@ -20,8 +20,8 @@
 
 \item{transforms}{Optional list of transform specifications.}
 
-\item{chain}{Integer, which chain to use, or \code{NULL} to pool across
-all chains (default: \code{NULL}).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 
 \item{coordinate}{Integer coordinate index, or -1 for all (default: -1).}
 

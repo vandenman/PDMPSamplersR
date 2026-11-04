@@ -14,8 +14,8 @@ inclusion_probs(x, ...)
 
 \item{...}{Passed to methods.}
 
-\item{chain}{Integer, which chain to use, or \code{NULL} to average
-across all chains (default: \code{NULL}).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 }
 \value{
 Numeric vector of length \code{x$d}.

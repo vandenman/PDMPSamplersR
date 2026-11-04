@@ -11,7 +11,7 @@ More about what it does (maybe more than one line). Continuation lines should be
 \seealso{
 Useful links:
 \itemize{
-  \item \url{https://vandenman.github.io/PDMPSamplersR/}
+  \item \url{https://vandenman.github.io/PDMPSamplers.jl/dev/r}
   \item \url{https://github.com/vandenman/PDMPSamplersR}
   \item Report bugs at \url{https://github.com/vandenman/PDMPSamplersR/issues}
 }

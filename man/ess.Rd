@@ -14,8 +14,8 @@ ess(x, ...)
 
 \item{...}{Passed to methods.}
 
-\item{chain}{Integer, which chain to use, or \code{NULL} to sum across
-all chains (default: \code{NULL}).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains, which sums the per-chain estimates (default: \code{NULL}).}
 
 \item{n_batches}{Integer, number of batches. 0 uses the default (default: 0).}
 }

@@ -19,6 +19,10 @@ a categorical-logit conditional whose non-reference logits are affine in the
 threshold and interaction parameters. The subsampling observation is therefore one
 person, including all node conditionals for that person.
 
+The [shared OMRF guide](https://vandenman.github.io/PDMPSamplers.jl/dev/examples/omrf)
+shows the R custom-Stan workflow beside a native Julia subsampling example
+for the same all-active target.
+
 `omrf_residual_envelope()` specifies the analytic residual of a person's
 gradient relative to a Hessian control variate at the anchor. For every grid
 cell, Julia bounds the residual rate of each person-node conditional along the
@@ -183,7 +187,7 @@ stopifnot(isTRUE(all.equal(
 )))
 
 slab <- dense_gaussian_slab(
-  0, matrix(stan_data$prior_interaction_sd^2, 1, 1),
+  rep(0, 3), diag(rep(stan_data$prior_interaction_sd^2, 3)),
   coef = "interactions_0"
 )
 common <- list(

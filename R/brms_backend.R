@@ -12,11 +12,11 @@
 #' @param algorithm Character string specifying the Poisson time strategy.
 #' @param adaptive_scheme Character string for AdaptiveBoomerang covariance
 #'   adaptation: `"diagonal"`, `"fullrank"`, or `"lowrank"`.
-#' @param T Numeric total simulation time.
+#' @param T Numeric length of the main run, which starts after the warmup.
 #' @param t0 Numeric start time.
-#' @param t_warmup Numeric warmup duration. Auto-set for adaptive flows.
-#'    When subsampling is active and `t_warmup` is 0, it is automatically
-#'   set to 20\% of the sampling time.
+#' @param t_warmup Numeric warmup duration, run before the main run.
+#'   Auto-set for adaptive flows. When subsampling is active and `t_warmup`
+#'   is 0, it is automatically set to 20\% of `T`.
 #' @param flow_mean Numeric vector for the flow reference mean, or NULL. For
 #'   observation subsampling this is also the fixed control-variate anchor and
 #'   initial position; supplying a posterior mode or other representative point
@@ -354,8 +354,8 @@ brm_pdmp <- function(
   adaptive <- flow %in% c("AdaptiveBoomerang", "PreconditionedZigZag",
     "PreconditionedBPS", "DensePreconditionedZigZag", "DensePreconditionedBPS")
   if (t_warmup == 0 && (subsampled || adaptive)) {
-    t_warmup <- (T - t0) / 5
-    cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of sampling time).")
+    t_warmup <- T / 5
+    cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of {.arg T}).")
   }
 
   if (!is.null(save_model))
@@ -516,8 +516,18 @@ brm_pdmp <- function(
       supported_coef_names = sticky_args$supported_coef_names
     )
 
+    # Pooled across chains by PDMPSamplers.jl, as for pdmp_result estimators.
+    incl_pooled <- if (is.null(jl_result$inclusion_probs_pooled)) NULL else
+      build_sticky_inclusion_probs(
+        incl_raw = jl_result$inclusion_probs_pooled,
+        can_stick = sticky_args$can_stick,
+        unc_names = unc_names,
+        supported_coef_names = sticky_args$supported_coef_names
+      )[[1L]]
+
     attr(empty_fit, "sticky") <- list(
       inclusion_probs = incl_list,
+      inclusion_probs_pooled = incl_pooled,
       can_stick = sticky_args$can_stick,
       supported_coef_names = sticky_args$supported_coef_names,
       unc_names = unc_names,

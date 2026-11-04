@@ -20,8 +20,8 @@ cdf(x, ...)
 
 \item{transforms}{Optional list of transform specifications.}
 
-\item{chain}{Integer, which chain to use, or \code{NULL} to average
-across all chains (default: \code{NULL}).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 }
 \value{
 Numeric scalar in [0, 1].

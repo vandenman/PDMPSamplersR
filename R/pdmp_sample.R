@@ -120,8 +120,6 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
 
   if (t_warmup < 0)
     cli::cli_abort("Argument {.arg t_warmup} must be non-negative.")
-  if (t_warmup >= T - t0)
-    cli::cli_abort("Argument {.arg t_warmup} ({t_warmup}) must be less than {.code T - t0} ({T - t0}).")
 
   flow <- match.arg(flow, c("ZigZag", "BouncyParticle", "Boomerang", "AdaptiveBoomerang", "PreconditionedZigZag", "PreconditionedBPS"))
   grid_like_algorithms <- "GridThinningStrategy"
@@ -134,8 +132,8 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
     if (!algorithm %in% grid_like_algorithms)
       cli::cli_abort("{.val AdaptiveBoomerang} requires a grid-like algorithm.")
     if (t_warmup == 0 && !isTRUE(allow_zero_adaptive_warmup)) {
-      t_warmup <- (T - t0) / 5
-      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of sampling time) for {.val AdaptiveBoomerang}.")
+      t_warmup <- T / 5
+      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of {.arg T}) for {.val AdaptiveBoomerang}.")
     }
   }
 
@@ -144,8 +142,8 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
     if (!algorithm %in% grid_like_algorithms)
       cli::cli_abort("{.val {flow}} requires a grid-like algorithm.")
     if (t_warmup == 0 && !isTRUE(allow_zero_adaptive_warmup)) {
-      t_warmup <- (T - t0) / 5
-      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of sampling time) for {.val {flow}}.")
+      t_warmup <- T / 5
+      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of {.arg T}) for {.val {flow}}.")
     }
   }
 
@@ -508,9 +506,12 @@ validate_support_boundary_control <- function(support_boundary) {
 #'   a grid-like algorithm.
 #' @param algorithm Character string specifying the algorithm. One of
 #'   "ThinningStrategy", "GridThinningStrategy", or "RootsPoissonStrategy".
-#' @param T Numeric, total sampling time (default: 50000).
+#' @param T Numeric, length of the main run in PDMP time units (default: 50000).
+#'   The main run starts after the warmup, and only it is used in summaries.
 #' @param t0 Numeric, initial time (default: 0.0).
-#' @param t_warmup Numeric, warmup time (default: 0.0). Events during warmup are discarded.
+#' @param t_warmup Numeric, length of the warmup, which runs before the main
+#'   run (default: 0.0). Events during warmup are discarded. The run covers
+#'   time \code{t0} to \code{t0 + t_warmup + T}.
 #' @param flow_mean Numeric vector of length d, mean vector for the flow (default: zero vector).
 #' @param flow_cov Numeric matrix of size d x d, covariance matrix for the flow (default: identity matrix).
 #' @param c0 Numeric, bound parameter (default: 1e-2).

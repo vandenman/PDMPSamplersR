@@ -30,8 +30,8 @@
 #' user-specified spike-and-slab prior.
 #'
 #' @param x A `brmsfit` fitted with `sticky = TRUE`.
-#' @param chain Integer, which chain to extract, or `NULL` to average
-#'   across all chains (default: `NULL`).
+#' @param chain Integer, which chain to extract, or `NULL` to pool all
+#'   chains (default: `NULL`), weighting each chain by the length of its run.
 #' @param ... Ignored.
 #'
 #' @return A named numeric vector in \eqn{[0, 1]}, one entry per
@@ -51,6 +51,10 @@ inclusion_prob.brmsfit <- function(x, chain = NULL, ...) {
     sticky_meta <- .check_brmsfit_sticky(x)
     incl_list <- sticky_meta$inclusion_probs
     if (is.null(chain)) {
+        if (!is.null(sticky_meta$inclusion_probs_pooled))
+            return(sticky_meta$inclusion_probs_pooled)
+        # Fits stored before pooled values were recorded: average the chains,
+        # which equals the pooled value when they ran equally long.
         m <- do.call(rbind, incl_list)
         colMeans(m)
     } else {

@@ -12,8 +12,8 @@
 \item{transforms}{Optional list of transform specifications (see
 \code{\link{identity_transform}}).}
 
-\item{chain}{Integer, which chain to use, or \code{NULL} to pool across
-all chains (default: \code{NULL}).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 
 \item{...}{Ignored.}
 }
@@ -24,4 +24,10 @@ Numeric vector of length \code{x$d}.
 Computes the time-weighted mean from the continuous occupation measure.
 When \code{transforms} is supplied, returns the mean of constrained
 (transformed) parameters.
+}
+\details{
+With several chains and \code{chain = NULL}, all estimators pool the chains
+as one process observed for their combined time: each chain is weighted by
+the length of its run. PDMPSamplers.jl computes the pooled values, so they
+are identical in R and Julia.
 }

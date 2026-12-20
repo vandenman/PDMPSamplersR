@@ -5365,7 +5365,7 @@ function r_pdmp_stan_subsampling(prepared, subsampling, x0, flow_type::String,
         warmup_adaptation_interval::Union{Nothing,Float64}=nothing,
         boomerang_variance_floor_fraction::Float64=0.0,
         sticky::Bool=false, can_stick=nothing, model_prior=nothing,
-        parameter_prior=nothing, slab_prior=nothing,
+        parameter_prior=nothing, slab_prior=nothing, release_rates=nothing,
         show_progress::Bool=true, n_chains::Int=1, threaded::Bool=false,
         seed::Union{Integer,Nothing}=nothing,
         adaptive_scheme::String="diagonal",
@@ -5492,7 +5492,7 @@ function r_pdmp_stan_subsampling(prepared, subsampling, x0, flow_type::String,
     parameter_prior_vec = isnothing(parameter_prior) ? nothing :
         _as_float_vector(parameter_prior)
     alg = _build_sticky_event_algorithm(alg0, sticky, model_prior,
-        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names)
+        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names; release_rates)
     sbopts = SupportBoundaryOptions(;
         detect_boundaries = support_boundary_mode != "error",
         mode = Symbol(support_boundary_mode),

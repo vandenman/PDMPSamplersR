@@ -75,20 +75,30 @@ test_that("slab_prior requires sticky and reconciles coef with can_stick", {
   expect_equal(params$can_stick, c(FALSE, TRUE, TRUE, FALSE))
   expect_equal(params$model_prior$prob, c(0.2, 0.8))
 
-  expect_error(
-    PDMPSamplersR:::validate_pdmp_params(
-      d, "ZigZag", "GridThinningStrategy", 10,
-      sticky = TRUE, can_stick = c(FALSE, TRUE, FALSE, FALSE),
-      model_prior = bernoulli(c(0.2, 0.8)),
-      slab_prior = slab
-    ),
-    "subset"
+  fixed <- PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10,
+    sticky = TRUE, can_stick = c(FALSE, TRUE, FALSE, FALSE),
+    model_prior = bernoulli(c(.5, 1)), slab_prior = slab
   )
+  expect_identical(fixed$can_stick, c(FALSE, TRUE, FALSE, FALSE))
+  inferred <- PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10, sticky = TRUE,
+    model_prior = bernoulli(c(.5, 1)), slab_prior = slab
+  )
+  expect_identical(inferred$can_stick, fixed$can_stick)
+  expect_error(PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10,
+    sticky = TRUE, can_stick = c(TRUE, TRUE, FALSE, FALSE),
+    model_prior = bernoulli(0.5), slab_prior = slab), "subset")
+  expect_error(PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10, sticky = TRUE,
+    can_stick = c(FALSE, TRUE, TRUE, FALSE), model_prior = bernoulli(c(.5, 1)),
+    slab_prior = slab), "probability one")
 
   expect_error(
     PDMPSamplersR:::validate_pdmp_params(
       d, "ZigZag", "GridThinningStrategy", 10,
-      sticky = TRUE, can_stick = c(TRUE, TRUE, FALSE, FALSE),
+      sticky = TRUE, can_stick = c(TRUE, FALSE, FALSE, FALSE),
       model_prior = bernoulli(0.5),
       slab_prior = loglinear_gaussian_scale_slab(0, logscale = 1,
         logscale_design = matrix(1, 1, 1), coef = 1)

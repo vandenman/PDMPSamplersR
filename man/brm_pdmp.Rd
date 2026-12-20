@@ -44,7 +44,8 @@ brm_pdmp(
   save_model = NULL,
   control = sampler_control(),
   compile_options = stan_compile_options(),
-  ...
+  ...,
+  subsampling = NULL
 )
 }
 \arguments{
@@ -56,9 +57,10 @@ brm_pdmp(
 
 \item{prior}{A `brmsprior` object or NULL for default priors.}
 
-\item{flow}{Character string specifying the PDMP flow type.}
+\item{flow}{A dynamics specification from [zigzag()] or a legacy flow string.}
 
-\item{algorithm}{Character string specifying the Poisson time strategy.}
+\item{algorithm}{An event-time strategy from [grid_thinning_strategy()] or
+[sticky()], or a legacy strategy string.}
 
 \item{adaptive_scheme}{Character string for AdaptiveBoomerang covariance
 adaptation: `"diagonal"`, `"fullrank"`, or `"lowrank"`.}
@@ -156,8 +158,8 @@ non-intercept population-level coefficients are candidates.}
 \item{model_prior}{A [bernoulli()] or [betabernoulli()] object specifying
 the prior on model space.}
 
-\item{kappa}{Optional numeric vector of slab densities at zero for each
-stickable coordinate (kappa in the sticky PDMP literature). If omitted,
+\item{kappa}{Legacy numeric vector of slab densities at zero for each
+stickable coordinate (before multiplication by prior inclusion odds). If omitted,
 derived automatically from the brms prior specification (only
 `normal(0, s)` and `student_t(df, 0, s)` are supported for automatic
 derivation).}
@@ -181,6 +183,8 @@ is supported with `GridThinningStrategy` and requires positive warmup
 \item{compile_options}{Settings from \code{\link{stan_compile_options}}.}
 
 \item{...}{Additional arguments passed to [brms::brm()] for model setup.}
+
+\item{subsampling}{Optional object from [brms_subsampling()] grouping observation-subsampling settings.}
 }
 \value{
 A `brmsfit` object.

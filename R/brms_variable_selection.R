@@ -195,6 +195,22 @@ map_can_stick <- function(unc_names, supported_coef_names = NULL, user_can_stick
     out
 }
 
+# For object-based brms calls, accept full-state masks and coefficient names
+# in addition to the population-coefficient masks used by the legacy interface.
+.map_sampler_can_stick <- function(unc_names, supported_coef_names, can_stick, object_based) {
+    if (object_based && is.character(can_stick)) {
+        can_stick <- stats::setNames(rep(TRUE, length(can_stick)), can_stick)
+    }
+    if (object_based && is.logical(can_stick) && is.null(names(can_stick)) &&
+        length(can_stick) == length(unc_names)) {
+        supported <- map_can_stick(unc_names, supported_coef_names)
+        if (any(can_stick & !supported))
+            cli::cli_abort("{.arg can_stick} enables unsupported brms coefficients.")
+        return(can_stick)
+    }
+    map_can_stick(unc_names, supported_coef_names, user_can_stick = can_stick)
+}
+
 #' Return the names of stickable coefficients
 #'
 #' @param unc_names Character vector from `BridgeStan::param_unc_names()`.
@@ -354,13 +370,16 @@ derive_parameter_prior <- function(prior, unc_names, can_stick, supported_coef_n
 #'   derived from brms metadata.
 #' @param prior brms prior data frame.
 #' @param subsampled Logical, whether subsampling is active.
+#' @param release_rates Optional direct release-rate coefficients.
+#' @param infer_sticky_mask Whether to use the object-based mask conventions.
 #'
 #' @return A list with validated `can_stick`, `model_prior`, and
 #'   `parameter_prior` (all length `d`).
 #'
 #' @keywords internal
 validate_brms_sticky <- function(sticky, can_stick, model_prior, parameter_prior,
-                                  d, unc_names, supported_coef_names = NULL, prior, subsampled) {
+                                  d, unc_names, supported_coef_names = NULL, prior, subsampled,
+                                  release_rates = NULL, infer_sticky_mask = FALSE) {
     if (!isTRUE(sticky))
         return(list(sticky = FALSE, can_stick = NULL, model_prior = NULL, parameter_prior = NULL))
 
@@ -368,7 +387,7 @@ validate_brms_sticky <- function(sticky, can_stick, model_prior, parameter_prior
         cli::cli_inform("Using exact observation subsampling with sticky dynamics.")
 
     # model_prior is required
-    if (is.null(model_prior) || !(is.bernoulli(model_prior) || is.betabernoulli(model_prior)))
+    if (is.null(release_rates) && (is.null(model_prior) || !(is.bernoulli(model_prior) || is.betabernoulli(model_prior))))
         cli::cli_abort("{.arg model_prior} must be a {.cls bernoulli} or {.cls beta-bernoulli} object when {.arg sticky} is {.code TRUE}.")
 
     supported_names <- stickable_coef_names(unc_names, supported_coef_names = supported_coef_names)
@@ -376,11 +395,29 @@ validate_brms_sticky <- function(sticky, can_stick, model_prior, parameter_prior
         cli::cli_abort("No supported population-level coefficients found for variable selection. Check the model formula.")
 
     # Build can_stick
-    can_stick_full <- map_can_stick(
-        unc_names,
-        supported_coef_names = supported_coef_names,
-        user_can_stick = can_stick
-    )
+    can_stick_full <- .map_sampler_can_stick(unc_names, supported_coef_names,
+                                             can_stick, infer_sticky_mask)
+    if (!is.null(release_rates)) {
+        release_rates <- .validate_release_rates(release_rates)
+        if (length(release_rates) == sum(can_stick_full)) {
+            full_rates <- rep(Inf, d)
+            full_rates[can_stick_full] <- release_rates
+            release_rates <- full_rates
+        } else if (length(release_rates) != d) {
+            cli::cli_abort("{.arg kappa} must have length {d} or the number of selected coefficients ({sum(can_stick_full)}).")
+        }
+        if (!is.null(can_stick) && any(can_stick_full & is.infinite(release_rates)))
+            cli::cli_abort("Infinite {.arg kappa} requires a non-stickable coordinate.")
+        can_stick_full <- can_stick_full & is.finite(release_rates)
+        if (!any(can_stick_full)) cli::cli_abort("No coefficients are selected for sticky variable selection.")
+        return(list(sticky = TRUE, can_stick = can_stick_full,
+                    supported_coef_names = supported_names, model_prior = NULL,
+                    parameter_prior = NULL, release_rates = release_rates))
+    }
+    if (infer_sticky_mask && is.null(can_stick) && is.bernoulli(model_prior) &&
+        length(model_prior$prob) %in% c(1L, d)) {
+        can_stick_full <- can_stick_full & rep(model_prior$prob, length.out = d) != 1
+    }
     n_stickable <- sum(can_stick_full)
 
     if (n_stickable == 0L)
@@ -408,6 +445,8 @@ validate_brms_sticky <- function(sticky, can_stick, model_prior, parameter_prior
             supported_coef_names = supported_coef_names
         )
     } else {
+        if (infer_sticky_mask && length(parameter_prior) == 1L)
+            parameter_prior <- rep(as.numeric(parameter_prior), n_stickable)
         if (length(parameter_prior) == n_stickable) {
             # Expand to full d-length vector
             pp_full <- rep(1.0, d)

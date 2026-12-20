@@ -102,9 +102,15 @@ test_that("public independent-slab OMRF supports subsampling AdaptiveBoomerang",
   )
   full_fit <- do.call(
     pdmp_sample_from_stanmodel, c(common, list(seed = 1901L)))
-  subsampling_fit <- do.call(
-    pdmp_sample_from_stanmodel,
-    c(common, list(subsampling = subsampling, seed = 1902L)))
+  # The object interface uses exactly the same release coefficients, with
+  # nonselectable threshold coordinates disabled using Inf.
+  release_rates <- c(rep(Inf, 3L), (0.35 / 0.65) * parameter_prior[4:6])
+  model <- stan_pdmp_model(compiled, full, subsampling = subsampling)
+  subsampling_fit <- pdmp_sample(model, adaptive_boomerang(6),
+    sticky(grid_thinning_strategy(N = 6L, t_max = 0.1,
+                                  curvature_backend = "finite_difference"), release_rates),
+    T = 1.5, t_warmup = 0.3, x0 = common$x0, theta0 = common$theta0,
+    seed = 1902L, show_progress = FALSE, materialize = FALSE)
   # A longer run so that the main phase reaches subsampled proposals.
   bank_common <- common
   bank_common$T <- 15

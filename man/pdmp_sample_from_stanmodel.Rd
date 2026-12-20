@@ -106,7 +106,7 @@ invariant for frozen-control-variate and direct-clock experiments.}
 over which the OMRF anchor manager records retained-phase subsampling
 diagnostics. The default 0 disables them.}
 
-\item{flow}{Character string specifying the flow type. One of "ZigZag",
+\item{flow}{A dynamics specification from \code{\link{zigzag}} or a legacy string. One of "ZigZag",
 "BouncyParticle", "Boomerang", "AdaptiveBoomerang", "PreconditionedZigZag",
 or "PreconditionedBPS".
 The `"AdaptiveBoomerang"` flow learns its reference (mean and precision)
@@ -117,7 +117,8 @@ The `"PreconditionedZigZag"` and `"PreconditionedBPS"` flows learn a
 diagonal preconditioner during warmup and also require
 a grid-like algorithm.}
 
-\item{algorithm}{Character string specifying the algorithm. One of
+\item{algorithm}{An event-time strategy from \code{\link{grid_thinning_strategy}} or
+\code{\link{sticky}}, or a legacy string. One of
 "ThinningStrategy", "GridThinningStrategy", or "RootsPoissonStrategy".}
 
 \item{T}{Numeric, length of the main run in PDMP time units (default: 50000).
@@ -170,7 +171,7 @@ parameters, and require \code{sticky = TRUE}.}
 \item{model_prior}{Prior distribution object for model selection:
 \code{bernoulli()} or \code{betabernoulli()}.}
 
-\item{parameter_prior}{Numeric vector of length d, prior parameters for sticky sampling (default: NULL).}
+\item{parameter_prior}{Legacy numeric vector of slab densities at zero (default: NULL).}
 
 \item{slab_prior}{Optional dependent slab prior created by
 \code{dense_gaussian_slab()}, \code{exchangeable_gaussian_slab()},

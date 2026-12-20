@@ -161,8 +161,22 @@ brm_pdmp <- function(
     stanvars = NULL, sample_prior = "no",
     save_model = NULL,
     control = sampler_control(), compile_options = stan_compile_options(),
+    boomerang_reference = NULL,
     ...
 ) {
+  if (!is.null(boomerang_reference)) {
+    if (!identical(boomerang_reference, "laplace"))
+      cli::cli_abort("{.arg boomerang_reference} must be NULL or {.val laplace}.")
+    if (missing(flow)) flow <- "AdaptiveBoomerang"
+    if (!flow %in% c("Boomerang", "AdaptiveBoomerang"))
+      cli::cli_abort("{.arg boomerang_reference} requires Boomerang or AdaptiveBoomerang.")
+    if (!is.null(flow_mean) || !is.null(flow_cov) || !missing(adaptive_scheme))
+      cli::cli_abort("A fitted reference sets {.arg flow_mean}, {.arg flow_cov} and {.arg adaptive_scheme}.")
+    if (isTRUE(sticky))
+      cli::cli_abort("Fitted references currently require continuous sampling.")
+    if (!is.null(subsample_size) && (use_anchor_bank || n_anchor_updates > 0))
+      cli::cli_abort("Fitted references require a fixed subsampling anchor.")
+  }
   control <- .validate_sampler_control(control)
   compile_options <- .validate_compile_options(compile_options)
   require_brm_pdmp_namespace("brms")
@@ -242,8 +256,17 @@ brm_pdmp <- function(
                           prior = prior, stanvars = stanvars,
                           sample_prior = sample_prior, ...)
 
+  groups <- if (subsampled || isTRUE(sticky))
+    .indexed_logit_groups(formula, family, sdata, scode, stanvars)
+  group_rows <- NULL
   if (subsampled) {
-    eligibility <- subsampling_eligibility(formula, family, stanvars)
+    eligibility <- subsampling_eligibility(formula, family, stanvars, groups)
+    if (isTRUE(groups$estimated) && isTRUE(eligibility$eligible)) {
+      if (algorithm != "GridThinningStrategy" ||
+          !flow %in% c("ZigZag", "BouncyParticle", "Boomerang", "AdaptiveBoomerang")) {
+        eligibility <- list(eligible = FALSE, reason = "estimated group scales need unpreconditioned grid thinning")
+      }
+    }
     runtime_supported <- flow %in% c(
       "BouncyParticle", "ZigZag", "PreconditionedBPS",
       "PreconditionedZigZag", "DensePreconditionedBPS",
@@ -316,9 +339,15 @@ brm_pdmp <- function(
         normalizePath(stan_file, mustWork = TRUE),
         normalizePath(data_file, mustWork = TRUE)
       )
+      if (!is.null(groups))
+        group_rows <- .indexed_logit_rows(groups, subsampling_unc_names, sdata$N)
       subsampling_geometry <- build_subsampling_predictor_geometry(
         sdata, subsampling_unc_names, eligibility
       )
+      if (isTRUE(groups$estimated) && eligibility$family == "binomial") {
+        # The multiplier already includes the trial count.
+        subsampling_geometry$response <- subsampling_geometry$response / pmax(1, sdata$trials)
+      }
       subsampling_multipliers <- subsampling_observation_multipliers(
         sdata, eligibility$family
       )
@@ -377,7 +406,8 @@ brm_pdmp <- function(
     fe_names <- unique(brms_prior$coef[brms_prior$class == "b" & nzchar(brms_prior$coef)])
     supported_coef_names <- supported_b_coef_names(
       fe_names = fe_names,
-      formula = formula,
+      design_names = colnames(sdata$X),
+      formula = if (is.null(groups)) formula else groups$fixed,
       data = data
     )
 
@@ -386,6 +416,15 @@ brm_pdmp <- function(
       compiled_stan_file,
       normalizePath(data_file, mustWork = TRUE)
     )
+    if (!is.null(groups) && !is.null(names(can_stick))) {
+      # Group effects must be requested explicitly. Never select all random
+      # effects implicitly when can_stick is omitted.
+      indexed <- unlist(lapply(groups$groups, `[[`, "names"), use.names = FALSE)
+      requested <- intersect(indexed, names(can_stick))
+      if (length(requested) && !is.null(slab_prior))
+        cli::cli_abort("Grouped selection requires independent standardized slabs.")
+      supported_coef_names <- c(supported_coef_names, requested)
+    }
     if (!is.null(slab_prior)) {
       if (!is.null(kappa)) {
         cli::cli_abort("Use either legacy {.arg kappa} or dependent {.arg slab_prior}, not both.")
@@ -462,7 +501,12 @@ brm_pdmp <- function(
       n_anchor_updates = as.integer(n_anchor_updates),
       use_anchor_bank = isTRUE(use_anchor_bank),
       bank_capacity = as.integer(bank_capacity),
-      use_hcv = isTRUE(use_hcv)
+      group_index = group_rows$index, group_value = group_rows$value,
+      group_logsd = group_rows$logsd,
+      affine_prior = flow %in% c("ZigZag", "Boomerang", "AdaptiveBoomerang") &&
+        .affine_brms_prior(scode, subsampling_unc_names, groups, stanvars),
+      use_hcv = isTRUE(use_hcv),
+      fit_laplace = !is.null(boomerang_reference)
     )
   } else {
     jl_result <- .pdmpsamplers_julia_call(
@@ -490,7 +534,8 @@ brm_pdmp <- function(
       model_prior = sticky_args$model_prior,
       parameter_prior = sticky_args$parameter_prior,
       slab_prior = sticky_args$slab_prior,
-      unc_names = sticky_args$unc_names
+      unc_names = sticky_args$unc_names,
+      fit_laplace = !is.null(boomerang_reference)
     )
   }
 
@@ -504,8 +549,23 @@ brm_pdmp <- function(
   empty_fit <- brms::rename_pars(empty_fit)
   attr(empty_fit, "sampling_time") <- sampling_time
   attr(empty_fit, "pdmp_stats") <- pdmp_stats
+  if (!is.null(boomerang_reference)) {
+    reference <- as.list(jl_result$boomerang_reference)
+    attr(empty_fit, "boomerang_reference") <- reference
+    if (!identical(reference$fallback, "none"))
+      cli::cli_warn("Laplace fallback {.val {reference$fallback}} uses {.val {reference$structure}} with {.val {reference$adaptation}} adaptation.")
+  }
   attr(empty_fit, "bridge_call_counts") <- jl_result$bridge_call_counts
   attr(empty_fit, "subsampling") <- isTRUE(jl_result$subsampling)
+  if (isTRUE(jl_result$online_spacing > 0)) {
+    attr(empty_fit, "online_spacing") <- jl_result$online_spacing
+    cli::cli_inform("Used online summaries and saved brms draws every {jl_result$online_spacing} time units.")
+  }
+  attr(empty_fit, "pdmp_bounds") <- if (isTRUE(jl_result$subsampling)) {
+    list(residual = jl_result$residual_bound, prior = jl_result$prior_bound)
+  } else {
+    list(residual = "full_data", prior = "full_data")
+  }
   class(empty_fit) <- unique(c("pdmp_brmsfit", class(empty_fit)))
 
   if (isTRUE(sticky_args$sticky) && !is.null(jl_result$inclusion_probs)) {
@@ -614,4 +674,16 @@ require_brm_pdmp_namespace <- function(pkg) {
       "i" = "{reason}"), call = NULL)
   })
   invisible(TRUE)
+}
+
+#' @export
+print.pdmp_brmsfit <- function(x, ...) {
+  if (identical(attr(x, "pdmp_bounds")$prior, "harmonic_prior_grid")) {
+    cli::cli_inform("Boomerang uses a harmonic bound for the quadratic term and a numerical grid approximation for the remaining prior.")
+  }
+  warnings <- attr(x, "pdmp_stats")$reference_warnings
+  if (any(grepl("energy_ess_requires_events", warnings, fixed = TRUE))) {
+    cli::cli_inform("Boomerang energy ESS is unavailable because online summaries omit event history.")
+  }
+  NextMethod("print")
 }

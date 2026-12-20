@@ -102,7 +102,7 @@ function build_flow(flow_type::String, prec::AbstractMatrix{Float64}, flow_mean:
     elseif flow_type == "Boomerang"
         return Boomerang(prec, flow_mean)
     elseif flow_type == "AdaptiveBoomerang"
-        λref = Float64(_control_value(control, :adaptive_boomerang_refresh_rate, 0.1))
+        λref = _boomerang_rate(control, 0.1)
         # `flow_mean` and `prec` are an initial adaptive specification, not a
         # promise that warmup leaves the flow unchanged.  Starting from the
         # supplied values is nevertheless essential for honest provenance and
@@ -169,7 +169,18 @@ function _resolved_flow_covariance(flow)
         end
     end
     base = PDMPSamplers.underlying_flow(flow)
-    if hasproperty(base, :ΣL)
+    if hasproperty(base, :policy) && !isnothing(base.policy)
+        # Structured references need not expose a matrix square root. Only
+        # materialize the covariance when an R caller explicitly requests it.
+        covariance = Matrix{Float64}(undef, d, d)
+        basis, scratch = zeros(d), zeros(d)
+        for j in 1:d
+            basis[j] = 1.0
+            PDMPSamplers._covariance_mul!(view(covariance,:,j), base, basis, scratch)
+            basis[j] = 0.0
+        end
+        return covariance
+    elseif hasproperty(base, :ΣL)
         factor = getproperty(base, :ΣL)
         return Matrix{Float64}(factor * transpose(factor))
     elseif hasproperty(base, :Γ)
@@ -581,7 +592,10 @@ function _flow_provenance(chains::PDMPChains, requested_flow::String,
     underlying = PDMPSamplers.underlying_flow(flow)
     preconditioner = flow isa PDMPSamplers.PreconditionedDynamics ?
         string(typeof(flow.metric)) : "None"
-    adaptation_class = if flow isa PDMPSamplers.PreconditionedDynamics &&
+    policy = hasproperty(underlying, :policy) ? underlying.policy : nothing
+    adaptation_class = if !isnothing(policy)
+        policy.strategy === :fixed ? "none" : "adaptive_boomerang_$(policy.strategy)"
+    elseif flow isa PDMPSamplers.PreconditionedDynamics &&
             flow.metric isa PDMPSamplers.DiagonalPreconditioner
         "diagonal_preconditioner_warmup"
     elseif underlying isa PDMPSamplers.MutableBoomerang
@@ -590,14 +604,20 @@ function _flow_provenance(chains::PDMPChains, requested_flow::String,
         "none"
     end
     dynamics_adaptive = adaptation_class != "none"
-    resolved_interval = isnothing(warmup_adaptation_interval) ?
-        (t_warmup > 0 ? t_warmup / 10 : 0.0) : warmup_adaptation_interval
+    resolved_interval = if !isnothing(policy) && policy.strategy !== :empirical
+        policy.strategy === :fixed ? 0.0 : t_warmup
+    elseif isnothing(warmup_adaptation_interval)
+        t_warmup > 0 ? t_warmup / 10 : 0.0
+    else
+        warmup_adaptation_interval
+    end
     return (
         requested_flow = requested_flow,
         concrete_flow_type = string(typeof(flow)),
         underlying_dynamics_type = string(typeof(underlying)),
         preconditioner_type = preconditioner,
-        adaptive_scheme = adaptation_class == "adaptive_boomerang_diagonal" ?
+        adaptive_scheme = !isnothing(policy) ? string(policy.strategy) :
+            adaptation_class == "adaptive_boomerang_diagonal" ?
             adaptive_scheme : "none",
         adaptation_class = adaptation_class,
         resolved_adaptation_interval = resolved_interval,
@@ -1256,6 +1276,8 @@ function extract_stats(chains::PDMPChains)
         "main_reflection_state_validation_seconds" => vals(:main_reflection_state_validation_seconds),
         "warmup_sticky_update_seconds" => vals(:warmup_sticky_update_seconds),
         "main_sticky_update_seconds" => vals(:main_sticky_update_seconds),
+        "warmup_residual_cell_seconds" => vals(:warmup_residual_cell_seconds),
+        "main_residual_cell_seconds" => vals(:main_residual_cell_seconds),
         "warmup_grid_schedule_build_seconds" => vals(:warmup_grid_schedule_build_seconds),
         "main_grid_schedule_build_seconds" => vals(:main_grid_schedule_build_seconds),
         "warmup_grid_schedule_search_seconds" => vals(:warmup_grid_schedule_search_seconds),
@@ -1670,8 +1692,22 @@ function _write_cmdstan_header(io::IO, n_samples::Int, chain_id::Int, param_name
     write(io, UInt8('\n'))
 end
 
+# brms requires actual posterior draws. For large subsampled fits, collect
+# those positions during sampling, alongside the exact online integrals.
+function _brms_storage(d,T,dt)
+    d < PDMPSamplers._ONLINE_SUBSAMPLING_DIMENSION && return nothing
+    return PDMPSamplers.StreamingTraceStorage(mktempdir();buffer_events=8,
+        write_events=false,online_batches=32,online_duration=T,
+        online_grid_spacing=dt>0 ? dt : T/1000)
+end
+
 function _draws_for_csv(chains::PDMPChains, chain_idx::Int, discretize_dt::Float64)
     trace = chains.traces[chain_idx]
+    if trace isa PDMPSamplers.StreamingPDMPTrace && !trace.write_events
+        summaries = PDMPSamplers.online_summaries(trace)
+        isempty(summaries.grid_times) && error("brms output requires a position grid")
+        return permutedims(reshape(summaries.grid_x,:,length(summaries.grid_times)))
+    end
     if first_event_time(trace) == last_event_time(trace)
         return reshape(Vector{Float64}(first(trace).position), 1, :)
     elseif discretize_dt > 0
@@ -1733,6 +1769,63 @@ end
 include(joinpath(@__DIR__, "family_subsampling_provider.jl"))
 include(joinpath(@__DIR__, "stan_subsampling_provider.jl"))
 
+_boomerang_rate(control, default) =
+    Float64(something(_control_value(control, :adaptive_boomerang_refresh_rate, nothing), default))
+
+function _fit_boomerang(sm,flow_type,control; indexed=nothing)
+    flow_type in ("Boomerang","AdaptiveBoomerang") || throw(ArgumentError("Expected Boomerang dynamics"))
+    isdefined(PDMPSamplers, :laplace_reference) ||
+        throw(ArgumentError("Update PDMPSamplers.jl to a version with laplace_reference"))
+    ref = isnothing(indexed) ? PDMPSamplers.laplace_reference(sm) : _indexed_laplace_reference(indexed)
+    flow = AdaptiveBoomerang(ref; λref=_boomerang_rate(control,0.3),
+        adapt=flow_type=="Boomerang" ? :fixed : nothing)
+    return ref,flow
+end
+
+function _fitted_start(rng,ref,flow)
+    n = length(ref.center)
+    # Draw position and velocity independently at reference scale. Inflating
+    # the position injects excess energy proportional to dimension.
+    x = ref.center + PDMPSamplers.initialize_velocity(rng,flow,n)
+    SkeletonPoint(x,PDMPSamplers.initialize_velocity(rng,flow,n))
+end
+
+function _sample_fitted(ref,flow,models,alg,t0,T,warm,seed,progress,threaded; storage=nothing)
+    isempty(models) && throw(ArgumentError("At least one chain is required"))
+    # BridgeStan autodiff state is shared by instances of the same library.
+    threaded && length(models)>1 && @warn "Running fitted BridgeStan chains serially for autodiff safety."
+    results = map(eachindex(models)) do i
+        f = deepcopy(flow)
+        rng = PDMPSamplers._make_chain_rng(seed,i)
+        start = _fitted_start(rng,ref,f)
+        chain = pdmp_sample(start,f,models[i],alg,t0,T,warm;progress,
+            trace_storage=PDMPSamplers._chain_trace_storage(storage,i),
+            seed=rand(rng,UInt32),statistic_counter=PDMPSamplers.DevelStatisticCounter)
+        (only(chain.traces),only(chain.stats),only(chain.initial_states),
+            only(chain.retained_initial_states),only(chain.terminal_states))
+    end
+    return PDMPChains(ntuple(j -> getindex.(results,j),5)...)
+end
+
+function _reference_result!(result,ref,flow,chains)
+    result["boomerang_reference"] = Dict{String,Any}(
+        "structure" => string(ref.structure),
+        "adaptation" => string(flow.policy.strategy),
+        "fallback" => string(something(ref.fallback_reason, :none)),
+        "iterations" => ref.iterations,
+        "gradient_norm" => ref.gradient_norm,
+        "blocks" => length(ref.groups), "shared" => length(ref.shared))
+    if any(t -> t isa PDMPSamplers.StreamingPDMPTrace && !t.write_events, chains.traces)
+        result["stats"]["energy_ess"] = fill(NaN,length(chains.traces))
+        result["stats"]["reference_warnings"] = fill("energy_ess_requires_events",length(chains.traces))
+        return result
+    end
+    diagnostics = PDMPSamplers.boomerang_diagnostics(chains).chains
+    result["stats"]["energy_ess"] = [only(r.energy.ess) for r in diagnostics]
+    result["stats"]["reference_warnings"] = [join(r.warnings, ",") for r in diagnostics]
+    return result
+end
+
 function _run_subsampling_brms_subsampled(lib_path_std::String,
         data_full_file::String, data_prior_file::String,
         N::Int, m::Int, family::Symbol,
@@ -1749,7 +1842,7 @@ function _run_subsampling_brms_subsampled(lib_path_std::String,
         seed::Union{Integer,Nothing}, compute_lp::Bool,
         curvature_backend::String, sticky::Bool, can_stick, model_prior, parameter_prior,
         n_anchor_updates::Int, use_anchor_bank::Bool, bank_capacity::Int,
-        use_hcv::Bool)
+        use_hcv::Bool, fit_laplace::Bool=false, group_index=nothing, group_value=nothing, affine_prior=false, group_logsd=nothing)
 
     algorithm_type in ("GridThinningStrategy", "ThinningStrategy") ||
         throw(ArgumentError(
@@ -1759,21 +1852,51 @@ function _run_subsampling_brms_subsampled(lib_path_std::String,
     length(observation_multipliers) == N || throw(DimensionMismatch(
         "observation multiplier vector must have length N"))
 
+    if !isnothing(group_logsd)
+        algorithm_type == "GridThinningStrategy" &&
+            flow_type in ("ZigZag", "BouncyParticle", "Boomerang", "AdaptiveBoomerang") ||
+            throw(ArgumentError("Estimated group scales require an unpreconditioned grid"))
+    end
     fmean = _as_flow_mean(flow_mean, d)
-    anchor = copy(fmean)
+    function context_at(center; prepare_anchor=true)
+        _new_subsampling_bss_context(lib_path_std, data_full_file, data_prior_file,
+            family, predictor_designs, predictor_indices, d, offsets, response, known_se,
+            observation_multipliers, N, m, center; use_hcv, group_index, group_value, group_logsd,
+            prepare_anchor, design_bound=algorithm_type=="GridThinningStrategy",
+            column_bound=flow_type in ("ZigZag","Boomerang","AdaptiveBoomerang"))
+    end
+    indexed = nothing
+    if fit_laplace
+        !sticky && !use_anchor_bank && n_anchor_updates==0 && isempty(flow_mean) &&
+            isempty(flow_cov) || throw(ArgumentError("Expected a continuous model and a fixed fitted anchor"))
+        indexed = isnothing(group_index) ? nothing : context_at(zeros(d);prepare_anchor=false)
+        sm = isnothing(indexed) ? BridgeStan.StanModel(lib_path_std,data_full_file;warn=false) : indexed.sm_full
+        ref,flow = _fit_boomerang(sm,flow_type,control; indexed)
+        anchor = copy(ref.center)
+    else
+        anchor = copy(fmean)
+        prec = isempty(flow_cov) ? Diagonal(ones(d)) : _to_precision(_as_flow_cov(flow_cov,d),d)
+        flow = build_flow(flow_type, prec, fmean; control, adaptive_scheme)
+    end
     contexts = SubsamplingBridgeStanContext[]
     models = PDMPModel[]
     anchor_adapters = Any[]
     anchor_managers = Union{Nothing,SubsamplingBridgeAnchorManager}[]
     anchor_capacity = use_anchor_bank ? bank_capacity :
         (n_anchor_updates > 0 ? 1 : 0)
-    for _ in 1:n_chains
-        ctx = _new_subsampling_bss_context(lib_path_std,
-            data_full_file, data_prior_file, family, predictor_designs,
-            predictor_indices, d, offsets, response, known_se,
-            observation_multipliers, N, m, anchor; use_hcv)
+    split_prior = !affine_prior && !sticky && algorithm_type=="GridThinningStrategy" && flow_type in ("Boomerang","AdaptiveBoomerang")
+    direct_prior = affine_prior && algorithm_type=="GridThinningStrategy" &&
+        (flow_type=="ZigZag" || (!sticky && flow_type in ("Boomerang","AdaptiveBoomerang")))
+    for i in 1:n_chains
+        ctx = if i==1 && !isnothing(indexed)
+            initial = _prepare_subsampling_anchor(indexed,anchor;count_preparation=false)
+            _install_subsampling_anchor_state!(indexed,initial)
+        else
+            context_at(anchor)
+        end
         push!(contexts, ctx)
-        built = _build_subsampling_bss_model(ctx; curvature_backend, anchor_capacity)
+        built = _build_subsampling_bss_model(ctx; curvature_backend, anchor_capacity,
+            affine_prior=direct_prior, split_prior)
         if anchor_capacity > 0
             model, adapter, manager = built
             adapter.update_dt = n_anchor_updates > 0 ?
@@ -1788,14 +1911,15 @@ function _run_subsampling_brms_subsampled(lib_path_std::String,
         end
     end
 
-    prec = inv(Symmetric(_as_flow_cov(flow_cov, d)))
-    flow = build_flow(flow_type, prec, fmean; control, adaptive_scheme)
     initial_refresh_rate = try Float64(PDMPSamplers.refresh_rate(flow)) catch; NaN end
     alg = build_algorithm(algorithm_type; control, c0, d, grid_n, grid_t_max,
         curvature_backend, grid_bound, grid_curvature_bound)
     alg = wrap_sticky(alg, sticky, model_prior, parameter_prior, can_stick)
-    if anchor_capacity == 0
-        chains = pdmp_sample(anchor, flow, models, alg, t0, T, t_warmup;
+    storage = _brms_storage(d,T,discretize_dt)
+    if fit_laplace
+        chains = _sample_fitted(ref,flow,models,alg,t0,T,t_warmup,seed,show_progress,threaded;storage)
+    elseif anchor_capacity == 0
+        chains = pdmp_sample(anchor, flow, models, alg, t0, T, t_warmup;trace_storage=storage,
             progress=show_progress, threaded, seed,
             statistic_counter=PDMPSamplers.DevelStatisticCounter)
     else
@@ -1811,6 +1935,7 @@ function _run_subsampling_brms_subsampled(lib_path_std::String,
             chain = pdmp_sample(anchor, flow_i, [models[i]], alg,
                 t0, T, t_warmup; progress=show_progress && i == 1,
                 adapter=adapter_i, seed=seed_i,
+                trace_storage=PDMPSamplers._chain_trace_storage(storage,i),
                 statistic_counter=PDMPSamplers.DevelStatisticCounter)
             return chain.traces[1], chain.stats[1], chain.initial_states[1],
                 chain.retained_initial_states[1], chain.terminal_states[1]
@@ -1835,6 +1960,22 @@ function _run_subsampling_brms_subsampled(lib_path_std::String,
     result["bridge_call_counts"] = [_subsampling_call_counts(ctx, manager)
         for (ctx, manager) in zip(contexts, anchor_managers)]
     result["subsampling"] = true
+    env = first(contexts).anchor_envelope
+    result["online_spacing"] = isnothing(storage) ? 0.0 : storage.online_grid_spacing
+    result["residual_bound"] = !isnothing(group_logsd) ? "indexed_log_sd" :
+        env isa ColumnEnvelope ? "column" :
+        env isa SeparableResidualEnvelope{DesignScales} ? "design" : "family"
+    result["prior_bound"] = direct_prior ?
+        (flow_type=="ZigZag" ? "affine" : "harmonic") : split_prior ? "harmonic_prior_grid" : algorithm_type=="GridThinningStrategy" ? "derivative_grid" : "thinning"
+    fit_laplace && _reference_result!(result,ref,flow,chains)
+    sticky && _add_brms_inclusion!(result, chains)
+    return result
+end
+
+function _add_brms_inclusion!(result, chains::PDMPChains)
+    result["inclusion_probs"] = Dict(i => inclusion_probs(chains; chain=i)
+        for i in eachindex(chains.traces))
+    result["inclusion_probs_pooled"] = inclusion_probs(chains)
     return result
 end
 
@@ -1880,6 +2021,8 @@ function r_pdmp_brms_subsampling(
         n_anchor_updates::Int = 0,
         use_anchor_bank::Bool = false,
         bank_capacity::Int = 20,
+        group_index=nothing, group_value=nothing, affine_prior::Bool=false, group_logsd=nothing,
+        fit_laplace::Bool = false,
         use_hcv::Bool = false
     )
     lib_path_std = _compile_model(stan_file; compile_options)
@@ -1902,7 +2045,7 @@ function r_pdmp_brms_subsampling(
         c0, grid_n, grid_t_max, grid_bound, grid_curvature_bound, t0, T, t_warmup,
         adaptive_scheme, discretize_dt, show_progress, n_chains, threaded,
         seed, compute_lp, curvature_backend, sticky, can_stick, model_prior, parameter_prior,
-        n_anchor_updates, use_anchor_bank, bank_capacity, use_hcv)
+        n_anchor_updates, use_anchor_bank, bank_capacity, use_hcv, fit_laplace, group_index, group_value, affine_prior, group_logsd)
 end
 
 function r_pdmp_stan_for_brms(
@@ -1934,6 +2077,7 @@ function r_pdmp_stan_for_brms(
         model_prior = nothing,
         parameter_prior = nothing,
         slab_prior = nothing,
+        fit_laplace::Bool = false,
         unc_names = String[]
     )
     sm = BridgeStan.StanModel(path_to_stan_model, path_to_stan_data; warn=false)
@@ -1949,11 +2093,16 @@ function r_pdmp_stan_for_brms(
     end
     d = model.d
 
-    fmean = _as_flow_mean(flow_mean, d)
-    flow_cov_mat = _as_flow_cov(flow_cov, d)
-    prec = _to_precision(flow_cov_mat, d)
-
-    flow = build_flow(flow_type, prec, fmean; control, adaptive_scheme)
+    if fit_laplace
+        flow_type in ("Boomerang", "AdaptiveBoomerang") && !sticky &&
+            isnothing(slab_prior) && isempty(flow_mean) && isempty(flow_cov) ||
+            throw(ArgumentError("Laplace fitting requires a continuous Boomerang without a manual reference"))
+        ref,flow = _fit_boomerang(sm,flow_type,control)
+    else
+        fmean = _as_flow_mean(flow_mean, d)
+        prec = isempty(flow_cov) ? Diagonal(ones(d)) : _to_precision(_as_flow_cov(flow_cov, d), d)
+        flow = build_flow(flow_type, prec, fmean; control, adaptive_scheme)
+    end
     initial_refresh_rate = try Float64(PDMPSamplers.refresh_rate(flow)) catch; NaN end
     alg0 = build_algorithm(algorithm_type; control, c0, d, grid_n, grid_t_max,
         curvature_backend, grid_bound, grid_curvature_bound)
@@ -1961,9 +2110,13 @@ function r_pdmp_stan_for_brms(
         wrap_sticky(alg0, sticky, model_prior, parameter_prior_vec, can_stick_vec) :
         wrap_dependent_sticky(alg0, sticky, model_prior, slab_prior, can_stick_vec, flow, unc_names_vec)
 
-    chains = pdmp_sample(d, flow, model, alg, t0, T, t_warmup;
+    chains = if fit_laplace
+        _sample_fitted(ref,flow,fill(model,n_chains),alg,t0,T,t_warmup,seed,show_progress,threaded)
+    else
+        pdmp_sample(d, flow, model, alg, t0, T, t_warmup;
                          progress = show_progress, n_chains, threaded, seed,
                          statistic_counter=PDMPSamplers.DevelStatisticCounter)
+    end
 
     n_ch = length(chains.traces)
     csv_paths = _write_brms_chain_csvs(chains, fill(sm, n_ch),
@@ -1972,15 +2125,9 @@ function r_pdmp_stan_for_brms(
     result = _pack_result(chains; requested_flow=flow_type,
         adaptive_scheme, initial_refresh_rate,
         t_warmup)
+    fit_laplace && _reference_result!(result, ref, flow, chains)
     result["csv_paths"] = csv_paths
-    if sticky
-        incl = Dict{Int,Vector{Float64}}()
-        for i in 1:n_ch
-            incl[i] = inclusion_probs(chains; chain=i)
-        end
-        result["inclusion_probs"] = incl
-        result["inclusion_probs_pooled"] = inclusion_probs(chains)
-    end
+    sticky && _add_brms_inclusion!(result, chains)
     return result
 end
 

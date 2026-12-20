@@ -466,6 +466,9 @@ test_that("all brms GridThinning dynamics use the subsampling provider", {
         show_progress = FALSE, seed = 711
       )
       expect_true(isTRUE(attr(fit, "subsampling")))
+      if (flow %in% c("Boomerang", "AdaptiveBoomerang")) {
+        expect_identical(attr(fit, "pdmp_bounds")$prior, "harmonic_prior_grid")
+      }
       expect_identical(
         attr(fit, "bridge_call_counts")[[1L]]$analytic_hcv,
         analytic_hcv
@@ -736,4 +739,44 @@ test_that("linear ThinningStrategy rejects damped HCV scales", {
                        T = 0.2, t_warmup = 0.04, subsample_size = 5L,
                        use_hcv = TRUE, show_progress = FALSE, seed = 713),
                "requires certified affine component scales on an unbounded linear trajectory")
+})
+
+test_that("indexed logit groups distinguish free, fixed and unsupported scales", {
+  skip_if_not_installed("brms")
+  dat <- expand.grid(a = factor(1:3), b = factor(1:4))
+  dat$y <- rep(0:1, 6)
+  form <- y ~ 1 + (1 | a) + (1 | b)
+  fam <- brms::bernoulli()
+  input <- brms::standata(form, data = dat, family = fam)
+  code <- brms::stancode(form, data = dat, family = fam)
+  spec <- .indexed_logit_groups(form, fam, input, code, NULL)
+  expect_true(spec$estimated)
+  expect_true(subsampling_eligibility(form, fam, groups = spec)$eligible)
+  unc <- c("Intercept", "sd_1.1", paste0("z_1.1.", 1:3), "sd_2.1", paste0("z_2.1.", 1:4))
+  rows <- .indexed_logit_rows(spec, unc, nrow(dat))
+  expect_equal(rows$logsd, c(0, 0, rep(2, 3), 0, rep(6, 4)))
+  expect_error(.indexed_logit_rows(spec, unc[-2], nrow(dat)), "scale coordinate")
+  expect_null(.indexed_logit_groups(form, fam, input,
+    sub("vector<lower=0>", "vector<lower=0,upper=2>", code, fixed = TRUE), NULL))
+  expect_null(.indexed_logit_groups(form, fam, input, code, list()))
+  prior <- brms::set_prior("constant(1)", class = "sd")
+  fixed <- brms::stancode(form, data = dat, family = fam, prior = prior)
+  expect_false(.indexed_logit_groups(form, fam, input, fixed, NULL)$estimated)
+  expect_false(.affine_brms_prior(code, unc, spec, NULL))
+})
+
+test_that("printed online fits disclose unavailable energy ESS", {
+  x <- structure(list(), class = c("pdmp_brmsfit", "list"),
+                 pdmp_stats = list(reference_warnings = "energy_ess_requires_events"))
+  expect_message(capture.output(print(x)), "energy ESS is unavailable")
+  attr(x, "pdmp_stats") <- NULL
+  expect_no_message(capture.output(print(x)))
+})
+
+test_that("the split harmonic prior reports its numerical part", {
+  x <- structure(list(), class = c("pdmp_brmsfit", "list"),
+                 pdmp_bounds = list(prior = "harmonic_prior_grid"))
+  expect_message(capture.output(print(x)), "numerical grid approximation")
+  attr(x, "pdmp_bounds")$prior <- "harmonic"
+  expect_no_message(capture.output(print(x)))
 })

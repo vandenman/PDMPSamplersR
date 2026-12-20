@@ -42,7 +42,7 @@ subsampling_custom_code_reason <- function(stanvars) {
   NULL
 }
 
-subsampling_eligibility <- function(formula, family, stanvars = NULL) {
+subsampling_eligibility <- function(formula, family, stanvars = NULL, groups = NULL) {
   if (is.character(family)) family <- do.call(family, list())
   family_name <- family$family %||% ""
   link <- family$link %||% ""
@@ -153,6 +153,7 @@ subsampling_eligibility <- function(formula, family, stanvars = NULL) {
       "formula", "fe", "offset", "allvars", "family", "dpar", "resp",
       "respform", "adforms", "transform"
     )
+    if (!is.null(groups) && dpar == "mu") allowed_dpar <- c(allowed_dpar, "re")
     extra_dpar <- setdiff(names(dpar_terms), allowed_dpar)
     transformed_ok <- identical(family_name, "gaussian") &&
       identical(dpar, "sigma") && identical(family$link_sigma %||% "log", "log")
@@ -304,4 +305,94 @@ build_subsampling_predictor_geometry <- function(sdata, unc_names, eligibility) 
     response = response,
     se = se
   )
+}
+
+# Certify a restricted affine group expansion from generated Stan. A free
+# scale, a correlated block or a transformed grouping changes the derivative.
+.indexed_logit_groups <- function(formula, family, sdata, scode, stanvars, allow_free = TRUE) {
+  ids <- grep("^J_[0-9]+$", names(sdata), value = TRUE)
+  if (!length(ids) || !is.null(stanvars)) return(NULL)
+  if (is.character(family)) family <- do.call(family, list())
+  if (!family$family %in% c("bernoulli", "binomial") || family$link != "logit") return(NULL)
+  bf <- if (inherits(formula, "brmsformula")) formula else brms::bf(formula, family = family)
+  terms <- brms::brmsterms(bf)
+  mu <- terms$dpars$mu
+  if (length(terms$nlpars) || is.null(mu$re) || nrow(mu$re) != length(ids)) return(NULL)
+  code <- gsub("[[:space:]]+", "", as.character(scode))
+  groups <- vector("list", length(ids))
+  additions <- character(length(ids))
+  for (k in seq_along(ids)) {
+    if (!isTRUE(sdata[[paste0("M_", k)]] == 1L)) return(NULL)
+    pattern <- paste0("sd_", k, "=rep_vector\\(([0-9.eE+-]+),rows\\(sd_", k, "\\)\\);")
+    match <- regmatches(code, regexec(pattern, code))[[1L]]
+    logsd <- NULL
+    if (length(match) == 2L) {
+      scale <- as.numeric(match[2L])
+    } else {
+      # Only a plain zero lower bound has the exp transform we certify.
+      decl <- sprintf("vector<lower=0>[M_%d]sd_%d;", k, k)
+      if (!allow_free || !grepl(decl, code, fixed = TRUE)) return(NULL)
+      logsd <- paste0("sd_", k, ".1")
+      scale <- 1
+    }
+    if (!is.finite(scale) || scale <= 0) return(NULL)
+    if (!grepl(sprintf("r_%d_1=(sd_%d[1]*(z_%d[1]));", k,k,k), code, fixed = TRUE) ||
+        !grepl(sprintf("target+=std_normal_lpdf(z_%d[1]);", k), code, fixed = TRUE))
+      return(NULL)
+    additions[k] <- sprintf("r_%d_1[J_%d[n]]*Z_%d_1[n]", k,k,k)
+    groups[[k]] <- list(logsd = logsd, j = sdata[[paste0("J_", k)]],
+                        value = scale * sdata[[paste0("Z_", k, "_1")]],
+                        names = paste0("z_", k, ".1.", seq_len(sdata[[paste0("N_", k)]])))
+  }
+  if (!grepl(paste0("mu[n]+=", paste(additions, collapse = "+"), ";"), code, fixed = TRUE))
+    return(NULL)
+  list(groups = groups, fixed = mu$fe,
+       estimated = any(vapply(groups, function(g) !is.null(g$logsd), logical(1))))
+}
+
+.fixed_logit_groups <- function(formula, family, sdata, scode, stanvars) {
+  .indexed_logit_groups(formula, family, sdata, scode, stanvars, allow_free = FALSE)
+}
+
+.indexed_logit_rows <- function(spec, unc_names, N) {
+  columns <- lapply(spec$groups, function(g) {
+    idx <- match(g$names, unc_names)
+    if (anyNA(idx) || length(g$j) != N || length(g$value) != N ||
+        anyNA(g$j) || any(g$j < 1 | g$j > length(idx)) || any(!is.finite(g$value)))
+      cli::cli_abort("Could not verify the indexed Stan group coordinates.")
+    idx[g$j]
+  })
+  logsd <- NULL
+  if (isTRUE(spec$estimated)) {
+    logsd <- integer(length(unc_names))
+    for (g in spec$groups) {
+      if (is.null(g$logsd)) next
+      h <- match(g$logsd, unc_names)
+      if (is.na(h)) cli::cli_abort("Could not verify the Stan group scale coordinate.")
+      logsd[match(g$names, unc_names)] <- h
+    }
+  }
+  list(index = do.call(cbind, columns), logsd = logsd,
+       value = do.call(cbind, lapply(spec$groups, `[[`, "value")))
+}
+
+# Accept only generated, unconstrained coefficients with a constant-scale
+# Gaussian prior and optional verified standardized group effects.
+.affine_brms_prior <- function(scode, unc_names, groups, stanvars) {
+  if (!is.null(stanvars) || !length(unc_names)) return(FALSE)
+  code <- gsub("[[:space:]]+", "", gsub("//[^\n]*", "", as.character(scode)))
+  z <- unlist(lapply(groups$groups, `[[`, "names"), use.names = FALSE)
+  b <- grep("^b[.][0-9]+$", unc_names, value = TRUE)
+  if (!length(b) || !setequal(unc_names, c(b, z))) return(FALSE)
+  priors <- regmatches(code, gregexpr("lprior[^;]*;", code))[[1L]]
+  normal <- "^lprior[+]=normal_lpdf[(]b[|][-+.0-9eE]+,[-+.0-9eE]+[)];$"
+  if (length(priors) != 3L || priors[1] != "lprior=0;" ||
+      !grepl(normal, priors[2]) || priors[3] != "lprior;") return(FALSE)
+  targets <- regmatches(code, gregexpr("target[^;]*;", code))[[1L]]
+  expected <- sprintf("target+=std_normal_lpdf(z_%d[1]);", seq_along(groups$groups))
+  if (length(targets) != 2L + length(expected) ||
+      !grepl("^target[+]=(bernoulli|binomial)_logit(_glm)?_lpmf[(]", targets[1]) ||
+      !identical(targets[-1], c("target+=lprior;", expected))) return(FALSE)
+  grepl("if(!prior_only){", code, fixed = TRUE) &&
+    grepl("parameters{vector[K]b;", code, fixed = TRUE)
 }

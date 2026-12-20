@@ -24,7 +24,7 @@
 #' @md
 #' @export
 sampler_control <- function(grid_n_min = NULL, grid_bound_violation = NULL,
-    adaptive_boomerang_refresh_rate = 0.1, warmup_stop = NULL,
+    adaptive_boomerang_refresh_rate = NULL, warmup_stop = NULL,
     profile = FALSE, research_diagnostics = FALSE, hcv_cache = TRUE,
     check_fast_deterministic = FALSE) {
   if (!is.null(grid_n_min) &&
@@ -32,9 +32,10 @@ sampler_control <- function(grid_n_min = NULL, grid_bound_violation = NULL,
     cli::cli_abort("{.arg grid_n_min} must be a positive integer or NULL.")
   if (!is.null(grid_bound_violation))
     grid_bound_violation <- match.arg(grid_bound_violation, c("throw", "shrink", "count"))
-  if (!is.numeric(adaptive_boomerang_refresh_rate) ||
+  if (!is.null(adaptive_boomerang_refresh_rate) &&
+      (!is.numeric(adaptive_boomerang_refresh_rate) ||
       length(adaptive_boomerang_refresh_rate) != 1L ||
-      !is.finite(adaptive_boomerang_refresh_rate) || adaptive_boomerang_refresh_rate < 0)
+      !is.finite(adaptive_boomerang_refresh_rate) || adaptive_boomerang_refresh_rate < 0))
     cli::cli_abort("{.arg adaptive_boomerang_refresh_rate} must be finite and nonnegative.")
   for (name in c("profile", "research_diagnostics", "hcv_cache", "check_fast_deterministic")) {
     value <- get(name)
@@ -57,7 +58,8 @@ sampler_control <- function(grid_n_min = NULL, grid_bound_violation = NULL,
   }
   structure(list(grid_n_min = if (is.null(grid_n_min)) NULL else as.integer(grid_n_min),
     grid_bound_violation = grid_bound_violation,
-    adaptive_boomerang_refresh_rate = as.numeric(adaptive_boomerang_refresh_rate),
+    adaptive_boomerang_refresh_rate = if (!is.null(adaptive_boomerang_refresh_rate))
+      as.numeric(adaptive_boomerang_refresh_rate),
     warmup_stop = warmup_stop, profile = profile,
     research_diagnostics = research_diagnostics, hcv_cache = hcv_cache,
     check_fast_deterministic = check_fast_deterministic), class = "pdmp_sampler_control")

@@ -1,6 +1,11 @@
 # Analytic subsampling-family BridgeStan provider. Included inside
 # PDMPSamplersRBridge after the shared BridgeStan and sampler helpers.
 
+include("design_envelope.jl")
+include("column_envelope.jl")
+include("affine_prior.jl")
+include("group_logit.jl")
+
 mutable struct SubsamplingBridgeCallCounts
     analytic_residual::Int
     prior_gradient::Int
@@ -16,6 +21,8 @@ mutable struct SubsamplingBridgeStanContext{F}
     sm_prior::BridgeStan.StanModel
     predictor_designs::Vector{Matrix{Float64}}
     predictor_indices::Vector{Vector{Int}}
+    sparse_rows::Vector{Union{Nothing,SparseMatrixCSC{Float64,Int}}}
+    logsd::Union{Nothing,Vector{Int}}
     predictor_operator_norms::Vector{Float64}
     d::Int
     offsets::Matrix{Float64}
@@ -27,8 +34,10 @@ mutable struct SubsamplingBridgeStanContext{F}
     anchor::Vector{Float64}
     anchor_predictors::Matrix{Float64}
     anchor_kernel_values::Matrix{Float64}
-    anchor_envelope::Any
-    likelihood_hessian::Union{Nothing,Matrix{Float64}}
+    anchor_envelope::Union{Nothing,PDMPSamplers.AbstractResidualEnvelope}
+    likelihood_hessian::Union{Nothing,Matrix{Float64},SparseMatrixCSC{Float64,Int}}
+    design_bound::Bool
+    column_bound::Bool
     use_hcv::Bool
     hcv_damping::Float64
     predictor_buffer::Vector{Float64}
@@ -47,8 +56,8 @@ struct SubsamplingBridgeAnchorState
     anchor_kernel_values::Matrix{Float64}
     full_anchor::Vector{Float64}
     prior_anchor::Vector{Float64}
-    envelope::SeparableResidualEnvelope
-    likelihood_hessian::Union{Nothing,Matrix{Float64}}
+    envelope::PDMPSamplers.AbstractResidualEnvelope
+    likelihood_hessian::Union{Nothing,Matrix{Float64},SparseMatrixCSC{Float64,Int}}
 end
 
 mutable struct SubsamplingBridgeAnchorEntry
@@ -127,6 +136,13 @@ function _fill_subsampling_anchor_cache!(ctx::SubsamplingBridgeStanContext{F}, a
     return nothing
 end
 
+# Keep the dense design for setup and BLAS. A transposed CSC gives contiguous
+# access to each observation during repeated residual evaluations.
+function _sparse_rows(X)
+    size(X,2) >= 8 && 4count(!iszero,X) <= length(X) || return nothing
+    return sparse(transpose(X))
+end
+
 function _new_subsampling_bss_context(lib_path_std::String,
         data_full_file::String, data_prior_file::String,
         family::Symbol, predictor_designs::Vector{Matrix{Float64}},
@@ -134,7 +150,8 @@ function _new_subsampling_bss_context(lib_path_std::String,
         offsets::Matrix{Float64}, response::Matrix{Float64}, known_se::Vector{Float64},
         observation_multipliers::Vector{Float64},
         N::Int, m::Int, anchor::Vector{Float64};
-        use_hcv::Bool=false, hcv_damping::Real=d)
+        use_hcv::Bool=false, hcv_damping::Real=d, design_bound::Bool=true, column_bound::Bool=false,
+        group_index=nothing, group_value=nothing, group_logsd=nothing, prepare_anchor=true)
     K = length(predictor_designs)
     K == length(predictor_indices) || throw(DimensionMismatch(
         "predictor designs and active-coordinate indices must have equal length"))
@@ -160,6 +177,38 @@ function _new_subsampling_bss_context(lib_path_std::String,
         "analytic subsampling HCV damping must be finite and positive"))
     operator_norms = _subsampling_predictor_operator_norms(
         predictor_designs, predictor_indices, N, d)
+    sparse_rows = Union{Nothing,SparseMatrixCSC{Float64,Int}}[_sparse_rows(X) for X in predictor_designs]
+    logsd = isnothing(group_logsd) ? nothing : collect(Int,group_logsd)
+    if !isnothing(logsd)
+        !isnothing(group_index) && design_bound ||
+            throw(ArgumentError("Estimated group scales require grid thinning"))
+        length(logsd)==d && all(h -> h==0 || (1<=h<=d && logsd[h]==0),logsd) ||
+            throw(ArgumentError("Invalid group scale coordinates"))
+        all(v -> 0<=v<=1,response) || throw(ArgumentError("Expected response proportions"))
+    end
+    if !isnothing(group_index)
+        family in (:bernoulli,:binomial) && K==1 || throw(ArgumentError("Expected one logit predictor"))
+        size(group_index)==size(group_value) && size(group_index,1)==N ||
+            throw(DimensionMismatch("invalid group predictors"))
+        # Group indices already refer to unconstrained coordinates. Combine
+        # them with the population columns without constructing an N × d array.
+        obs,col,val = findnz(sparse(only(predictor_designs)))
+        ids = only(predictor_indices)[col]
+        for k in axes(group_index,2), i in 1:N
+            j = Int(group_index[i,k])
+            1<=j<=d || throw(ArgumentError("group coordinate outside model"))
+            a = group_value[i,k]
+            isfinite(a) || throw(ArgumentError("nonfinite group coefficient"))
+            iszero(a) && continue
+            push!(ids,j); push!(obs,i); push!(val,a)
+        end
+        rows = sparse(ids,obs,val,d,N)
+        sparse_rows[1] = rows
+        predictor_indices = [collect(1:d)]
+        for i in 1:N
+            operator_norms[i] = norm(view(nonzeros(rows),nzrange(rows,i)))
+        end
+    end
     ctx = SubsamplingBridgeStanContext{family}(
         lock(_BRIDGESTAN_CALL_LOCK) do
             BridgeStan.StanModel(lib_path_std, data_full_file; warn=false)
@@ -167,12 +216,13 @@ function _new_subsampling_bss_context(lib_path_std::String,
         lock(_BRIDGESTAN_CALL_LOCK) do
             BridgeStan.StanModel(lib_path_std, data_prior_file; warn=false)
         end,
-        predictor_designs, predictor_indices, operator_norms, d,
+        predictor_designs, predictor_indices, sparse_rows, logsd, operator_norms, d,
         offsets, response, known_se,
         observation_multipliers, N, m, copy(anchor),
-        zeros(N, K), zeros(N, K), nothing, nothing, use_hcv,
+        zeros(N, K), zeros(N, K), nothing, nothing, design_bound, column_bound, use_hcv,
         Float64(hcv_damping), zeros(K), zeros(d), zeros(d), zeros(d),
         zeros(d), zeros(d), zeros(d), SubsamplingBridgeCallCounts())
+    prepare_anchor || return ctx
     initial = _prepare_subsampling_anchor(ctx, anchor; count_preparation=false)
     _install_subsampling_anchor_state!(ctx, initial)
     return ctx
@@ -182,8 +232,23 @@ function _subsampling_eta(ctx, i, k, x)
     value = ctx.offsets[i, k]
     design = ctx.predictor_designs[k]
     indices = ctx.predictor_indices[k]
-    @inbounds for column in eachindex(indices)
-        value += design[i, column] * x[indices[column]]
+    rows = ctx.sparse_rows[k]
+    logsd = ctx isa SubsamplingBridgeStanContext ? ctx.logsd : nothing
+    if !isnothing(logsd)
+        X = something(rows)
+        for p in nzrange(X,i)
+            j = rowvals(X)[p]
+            h = logsd[j]
+            value += nonzeros(X)[p] * x[j] * (iszero(h) ? 1.0 : exp(x[h]))
+        end
+    elseif isnothing(rows)
+        @inbounds for column in eachindex(indices)
+            value += design[i, column] * x[indices[column]]
+        end
+    else
+        @inbounds for p in nzrange(rows, i)
+            value += nonzeros(rows)[p] * x[indices[rowvals(rows)[p]]]
+        end
     end
     return value
 end
@@ -192,8 +257,15 @@ end
 function _add_subsampling_predictor!(out, ctx, i, k, value)
     design = ctx.predictor_designs[k]
     indices = ctx.predictor_indices[k]
-    @inbounds for column in eachindex(indices)
-        out[indices[column]] += design[i, column] * value
+    rows = ctx.sparse_rows[k]
+    if isnothing(rows)
+        @inbounds for column in eachindex(indices)
+            out[indices[column]] += design[i, column] * value
+        end
+    else
+        @inbounds for p in nzrange(rows, i)
+            out[indices[rowvals(rows)[p]]] += nonzeros(rows)[p] * value
+        end
     end
     return out
 end
@@ -269,7 +341,21 @@ end
 
 function _subsampling_likelihood_hessian(ctx::SubsamplingBridgeStanContext,
         anchor_kernels::AbstractMatrix)
-    ctx.use_hcv || return nothing
+    rows = only(ctx.sparse_rows)
+    if !isnothing(rows)
+        # Scatter into unconstrained coordinate order without a dense d × d temporary.
+        idx = only(ctx.predictor_indices)
+        # Indexed rows already use the full coordinate system. Compact
+        # designs have sorted unique indices, so remapping preserves CSC order.
+        Xt = if length(idx) == ctx.d
+            rows
+        else
+            SparseMatrixCSC(ctx.d, ctx.N, copy(rows.colptr), idx[rowvals(rows)], copy(nonzeros(rows)))
+        end
+        p = view(anchor_kernels,:,1)
+        w = @. ctx.observation_multipliers*p*(1-p)
+        return Xt * (Diagonal(w) * transpose(Xt))
+    end
     hessian = zeros(ctx.d, ctx.d)
     design = only(ctx.predictor_designs)
     indices = only(ctx.predictor_indices)
@@ -284,6 +370,47 @@ function _subsampling_likelihood_hessian(ctx::SubsamplingBridgeStanContext,
     return hessian
 end
 
+# The brms eligibility check proves that z coordinates are independent
+# standard normals under the prior. Recover all remaining prior columns
+# by HVP, without assuming independent population coefficients.
+function _indexed_laplace_reference(ctx)
+    names = BridgeStan.param_unc_names(ctx.sm_prior)
+    grouped = occursin.(r"^z_[0-9]+[.]1[.][0-9]+$", names)
+    any(grouped) || throw(ArgumentError("Indexed model has no standardized group coordinates"))
+    function derivatives(x)
+        lp,g = BridgeStan.log_density_gradient(ctx.sm_full,x)
+        _fill_subsampling_anchor_cache!(ctx,x,ctx.anchor_predictors,ctx.anchor_kernel_values)
+        likelihood = _subsampling_likelihood_hessian(ctx,ctx.anchor_kernel_values)
+        if !isnothing(ctx.logsd)
+            likelihood = _group_curvature(ctx,x,ctx.anchor_kernel_values,likelihood)
+        end
+        ids = findall(grouped)
+        rows,cols,values = copy(ids),copy(ids),fill(-1.,length(ids))
+        unit,product = zeros(ctx.d),zeros(ctx.d)
+        for j in findall(!,grouped)
+            unit[j] = 1.
+            BridgeStan.log_density_hessian_vector_product!(ctx.sm_prior,x,unit,product)
+            unit[j] = 0.
+            for i in eachindex(product)
+                iszero(product[i]) && continue
+                push!(rows,i); push!(cols,j); push!(values,product[i])
+            end
+        end
+        return lp,g,sparse(rows,cols,values,ctx.d,ctx.d)-likelihood
+    end
+    # Scale the optimizer by predictor column information. The unit ridge
+    # stabilizes unobserved columns and does not enter the target or its Hessian.
+    design = only(ctx.sparse_rows)
+    scale = ones(ctx.d)
+    for i in 1:ctx.N, p in nzrange(design,i)
+        scale[rowvals(design)[p]] += ctx.observation_multipliers[i]*abs2(nonzeros(design)[p])/4
+    end
+    PDMPSamplers.laplace_reference(zeros(ctx.d);mode_preconditioner=Diagonal(scale),
+        maxiter=isnothing(ctx.logsd) ? 200 : 1000,
+        logdensity_gradient=x->BridgeStan.log_density_gradient(ctx.sm_full,x),
+        logdensity_hessian=derivatives)
+end
+
 function _prepare_subsampling_anchor(ctx::SubsamplingBridgeStanContext,
         anchor::AbstractVector; count_preparation::Bool=true)
     length(anchor) == ctx.d || throw(DimensionMismatch(
@@ -294,7 +421,10 @@ function _prepare_subsampling_anchor(ctx::SubsamplingBridgeStanContext,
     predictors = zeros(ctx.N, K)
     kernels = zeros(ctx.N, K)
     _fill_subsampling_anchor_cache!(ctx, requested, predictors, kernels)
-    likelihood_hessian = _subsampling_likelihood_hessian(ctx, kernels)
+    likelihood_hessian = ctx.use_hcv ? _subsampling_likelihood_hessian(ctx, kernels) : nothing
+    if ctx.use_hcv && !isnothing(ctx.logsd)
+        likelihood_hessian = _group_curvature(ctx, requested, kernels, likelihood_hessian)
+    end
     full_anchor = zeros(ctx.d)
     prior_anchor = zeros(ctx.d)
     lock(_BRIDGESTAN_CALL_LOCK) do
@@ -306,7 +436,15 @@ function _prepare_subsampling_anchor(ctx::SubsamplingBridgeStanContext,
         BridgeStan.log_density_gradient!(ctx.sm_prior, requested, prior_anchor)
     end
     ctx.calls.prior_gradient += 1
-    envelope = _subsampling_family_envelope(ctx, requested, predictors)
+    envelope = if !isnothing(ctx.logsd)
+        _column_envelope(ctx, requested, predictors, kernels, ctx.logsd)
+    elseif ctx.design_bound && ctx isa Union{SubsamplingBridgeStanContext{:bernoulli},SubsamplingBridgeStanContext{:binomial}} &&
+            !isnothing(only(ctx.sparse_rows))
+        ctx.column_bound ? _column_envelope(ctx, requested, predictors, kernels) :
+            _design_envelope(ctx, requested, predictors, kernels)
+    else
+        _subsampling_family_envelope(ctx, requested, predictors)
+    end
     count_preparation && (ctx.calls.anchor_preparations += 1)
     return SubsamplingBridgeAnchorState(requested, predictors, kernels,
         full_anchor, prior_anchor, envelope, likelihood_hessian)
@@ -429,30 +567,41 @@ function _store_prepared_subsampling_anchor!(manager::SubsamplingBridgeAnchorMan
     return idx
 end
 
+@inline function _base_gradient!(out, ctx)
+    @. out = ctx.full_anchor + ctx.prior_x + ctx.prior_anchor
+    return out
+end
+
+@inline function _hcv_denominator!(ctx, x)
+    displacement = ctx.hcv_displacement
+    @. displacement = x - ctx.anchor
+    return ctx.hcv_damping + dot(displacement, displacement)
+end
+
 function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
-        curvature_backend::String="exact", anchor_capacity::Integer=0) where {F}
+        curvature_backend::String="exact", anchor_capacity::Integer=0, affine_prior=false, split_prior=false) where {F}
     designs = ctx.predictor_designs
     N, d, K = ctx.N, ctx.d, length(designs)
     d == length(ctx.anchor) || throw(DimensionMismatch("likelihood design column count must equal the unconstrained dimension"))
     envelope = ctx.anchor_envelope
-    envelope isa SeparableResidualEnvelope || throw(ArgumentError(
+    envelope isa PDMPSamplers.AbstractResidualEnvelope || throw(ArgumentError(
         "subsampling context has no prepared initial envelope"))
     manager = anchor_capacity > 0 ?
         _new_subsampling_anchor_manager(ctx, anchor_capacity) : nothing
 
+    # The package bridge caches Stan symbols and output refs. Both methods
+    # return derivatives of the negative log density.
+    prior_model = PDMPModel(ctx.sm_prior; hvp=true)
     function deterministic_gradient!(out, x)
         lock(_BRIDGESTAN_CALL_LOCK) do
-            BridgeStan.log_density_gradient!(ctx.sm_prior, x, ctx.prior_x)
+            PDMPSamplers.compute_gradient!(prior_model.grad, x, ctx.prior_x)
         end
         ctx.calls.prior_gradient += 1
-        @. out = ctx.full_anchor - ctx.prior_x + ctx.prior_anchor
+        _base_gradient!(out, ctx)
         if ctx.use_hcv
             likelihood_hessian = something(ctx.likelihood_hessian)
-            displacement = ctx.hcv_displacement
-            @. displacement = x - ctx.anchor
-            displacement2 = dot(displacement, displacement)
-            α = ctx.hcv_damping / (ctx.hcv_damping + displacement2)
-            mul!(ctx.hcv_product, likelihood_hessian, displacement)
+            α = ctx.hcv_damping / _hcv_denominator!(ctx, x)
+            mul!(ctx.hcv_product, likelihood_hessian, ctx.hcv_displacement)
             @. out += α * ctx.hcv_product
         end
         return out
@@ -460,15 +609,13 @@ function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
 
     function deterministic_hvp!(out, x, v)
         lock(_BRIDGESTAN_CALL_LOCK) do
-            BridgeStan.log_density_hessian_vector_product!(ctx.sm_prior, x, v, out)
+            copyto!(out,prior_model.hvp(x,v))
         end
         ctx.calls.prior_hvp += 1
-        out .*= -1
         if ctx.use_hcv
             likelihood_hessian = something(ctx.likelihood_hessian)
+            denominator = _hcv_denominator!(ctx, x)
             displacement = ctx.hcv_displacement
-            @. displacement = x - ctx.anchor
-            denominator = ctx.hcv_damping + dot(displacement, displacement)
             α = ctx.hcv_damping / denominator
             derivative_α = -2 * ctx.hcv_damping * dot(displacement, v) /
                 denominator^2
@@ -483,10 +630,7 @@ function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
         fill!(out, 0.0)
         α = 0.0
         if ctx.use_hcv
-            displacement = ctx.hcv_displacement
-            @. displacement = x - ctx.anchor
-            displacement2 = dot(displacement, displacement)
-            α = ctx.hcv_damping / (ctx.hcv_damping + displacement2)
+            α = ctx.hcv_damping / _hcv_denominator!(ctx, x)
         end
         @inbounds for i in subset
             multiplier = ctx.observation_multipliers[i]
@@ -494,6 +638,10 @@ function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
                 predictors = F === :independent_bernoulli ? (1:K) : (1:1)
                 for k in predictors
                     eta = _subsampling_eta(ctx, i, k, x)
+                    if !isnothing(ctx.logsd)
+                        _group_residual!(out,ctx,i,x,anchor,LogExpFunctions.logistic(eta),α)
+                        continue
+                    end
                     Δη = multiplier * (LogExpFunctions.logistic(eta) -
                         ctx.anchor_kernel_values[i, k])
                     if ctx.use_hcv
@@ -544,7 +692,9 @@ function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
 
     refresh_callback = manager === nothing ? nothing :
         (anchor -> _activate_subsampling_anchor!(manager, anchor))
-    cv = SubsampledControlVariate(deterministic_gradient!, residual_oracle!, envelope,
+    gradient = affine_prior ? AffinePriorGrid(deterministic_gradient!,ctx) :
+        split_prior ? SplitPrior(deterministic_gradient!,ctx,prior_model,curvature_backend=="finite_difference") : deterministic_gradient!
+    cv = SubsampledControlVariate(gradient, residual_oracle!, envelope,
         ctx.anchor, ctx.m;
         deterministic_hvp! = curvature_backend == "finite_difference" ? nothing : deterministic_hvp!,
         refresh_anchor! = refresh_callback)
@@ -609,14 +759,14 @@ function r_subsampling_family_closure_diagnostics(stan_file::String,
     state = PDMPState(0.0,
         SkeletonPoint(copy(anchor_vec), copy(displacement)))
     flow = BouncyParticle(d, 0.0)
-    scales = PDMPSamplers.component_scales!(model.grad.envelope.scales,
+    PDMPSamplers.component_scales!(model.grad.envelope.scales,
         model.grad.envelope, state, flow, 1.0)
     max_bound_ratio = 0.0
     for i in 1:N
         model.grad.residual_oracle(residual, theta_vec, [i], anchor_vec)
         estimate .+= residual
-        bound = dot(scales, @view model.grad.envelope.weights[:, i])
-        actual = norm(displacement) * norm(residual)
+        bound = PDMPSamplers.observation_residual_bound(model.grad.envelope,i)
+        actual = abs(dot(displacement, residual))
         ratio = iszero(bound) ? (iszero(actual) ? 0.0 : Inf) : actual / bound
         max_bound_ratio = max(max_bound_ratio, ratio)
     end

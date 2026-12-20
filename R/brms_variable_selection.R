@@ -7,7 +7,7 @@
 # can_stick mapping
 # ──────────────────────────────────────────────────────────────────────────────
 
-supported_b_coef_names <- function(fe_names, formula = NULL, data = NULL) {
+supported_b_coef_names <- function(fe_names, formula = NULL, data = NULL, design_names = NULL) {
     if (!is.character(fe_names))
         cli::cli_abort("{.arg fe_names} must be a character vector.")
     if (length(fe_names) == 0L)
@@ -54,6 +54,22 @@ supported_b_coef_names <- function(fe_names, formula = NULL, data = NULL) {
             "x" = "Non-numeric terms: {.val {non_numeric_terms}}.",
             "i" = "Factors and grouped structures are not supported."
         ))
+
+    # Numeric BridgeStan names b.1, b.2, ... follow X. Prior metadata can
+    # be sorted alphabetically, including e.g. ability10 before ability2.
+    if (!is.null(design_names)) {
+        columns <- design_names[design_names != "Intercept"]
+        if (anyDuplicated(columns) || !setequal(columns, fe_names))
+            cli::cli_abort("Cannot match the brms design columns to coefficient names.")
+        fe_names <- columns
+        if (any(vapply(term_labels, function(lbl) is.matrix(data[[lbl]]), logical(1L)))) {
+            expected <- colnames(stats::model.matrix(main_formula, data))
+            expected <- expected[expected != "(Intercept)"]
+            if (!identical(expected, columns))
+                cli::cli_abort("Cannot verify the order of matrix predictor columns.")
+            return(paste0("b.", columns))
+        }
+    }
 
     if (!setequal(fe_names, term_labels))
         cli::cli_abort(c(
@@ -103,6 +119,15 @@ supported_b_coef_names <- function(fe_names, formula = NULL, data = NULL) {
         ))
     }
 
+    grouped <- startsWith(supported_coef_names, "z_")
+    if (any(grouped)) {
+        fixed <- .resolve_stickable_mapping(unc_names, supported_coef_names[!grouped])
+        idx <- match(supported_coef_names[grouped], unc_names)
+        if (anyNA(idx)) cli::cli_abort("Missing standardized group coefficient.")
+        idx <- c(fixed$indices, idx)
+        return(list(indices = idx, unc_names = unc_names[idx],
+                    display_names = c(fixed$display_names, supported_coef_names[grouped])))
+    }
     idx <- match(supported_coef_names, unc_names)
     if (all(!is.na(idx))) {
         return(list(
@@ -253,7 +278,8 @@ derive_parameter_prior <- function(prior, unc_names, can_stick, supported_coef_n
         coef_short <- coef_lookup[stickable_idx[i]]
         if (is.na(coef_short))
             coef_short <- sub("^b\\.", "", coef_name)
-        density_at_zero <- .prior_density_at_zero(prior, coef_short)
+        density_at_zero <- if (startsWith(coef_name, "z_")) stats::dnorm(0) else
+            .prior_density_at_zero(prior, coef_short)
         param_prior[stickable_idx[i]] <- density_at_zero
     }
 

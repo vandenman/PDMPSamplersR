@@ -634,3 +634,25 @@ test_that("brms resolves automatic warmup after eligibility and geometry", {
     }
   }
 })
+
+test_that("numeric Stan indices follow design order even with sorted priors", {
+  d <- data.frame(y = 1:4, z = 4:1, a = 1:4)
+  supported <- PDMPSamplersR:::supported_b_coef_names(
+    c("a", "z"), y ~ z + a, d, c("Intercept", "z", "a"))
+  expect_equal(supported, c("b.z", "b.a"))
+  expect_equal(PDMPSamplersR:::map_can_stick(
+    c("b.1", "b.2"), supported, c(a = TRUE)), c(FALSE, TRUE))
+  expect_error(PDMPSamplersR:::supported_b_coef_names(
+    c("a", "z"), y ~ z + a, d, c("z", "z")), "Cannot match")
+})
+
+test_that("numeric matrix predictors require verified expansion", {
+  d <- data.frame(y = 1:4, z = 4:1)
+  d$dif <- cbind("3" = 1:4, "6" = 4:1)
+  f <- y ~ 0 + z + dif
+  cols <- colnames(model.matrix(f, d))
+  expect_equal(PDMPSamplersR:::supported_b_coef_names(sort(cols), f, d, cols),
+               c("b.z", "b.dif3", "b.dif6"))
+  expect_error(PDMPSamplersR:::supported_b_coef_names(sort(cols), f, d, rev(cols)),
+               "Cannot verify")
+})

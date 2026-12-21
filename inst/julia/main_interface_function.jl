@@ -1276,8 +1276,6 @@ function extract_stats(chains::PDMPChains)
         "main_reflection_state_validation_seconds" => vals(:main_reflection_state_validation_seconds),
         "warmup_sticky_update_seconds" => vals(:warmup_sticky_update_seconds),
         "main_sticky_update_seconds" => vals(:main_sticky_update_seconds),
-        "warmup_residual_cell_seconds" => vals(:warmup_residual_cell_seconds),
-        "main_residual_cell_seconds" => vals(:main_residual_cell_seconds),
         "warmup_grid_schedule_build_seconds" => vals(:warmup_grid_schedule_build_seconds),
         "main_grid_schedule_build_seconds" => vals(:main_grid_schedule_build_seconds),
         "warmup_grid_schedule_search_seconds" => vals(:warmup_grid_schedule_search_seconds),
@@ -1695,10 +1693,8 @@ end
 # brms requires actual posterior draws. For large subsampled fits, collect
 # those positions during sampling, alongside the exact online integrals.
 function _brms_storage(d,T,dt)
-    d < PDMPSamplers._ONLINE_SUBSAMPLING_DIMENSION && return nothing
-    return PDMPSamplers.StreamingTraceStorage(mktempdir();buffer_events=8,
-        write_events=false,online_batches=32,online_duration=T,
-        online_grid_spacing=dt>0 ? dt : T/1000)
+    return PDMPSamplers._online_subsampling_storage(d, T;
+        online_grid_spacing = dt > 0 ? dt : T / 1000)
 end
 
 function _draws_for_csv(chains::PDMPChains, chain_idx::Int, discretize_dt::Float64)

@@ -61,3 +61,10 @@ end
         end
     end
 end
+
+@testset "brms shares Julia's online storage threshold and retains draws" begin
+    storage = PDMPSamplersRBridge._brms_storage
+    @test isnothing(storage(9_999, 10.0, 0.1))
+    @test storage(10_000, 10.0, 0.1).online_grid_spacing == 0.1
+    @test storage(10_000, 10.0, 0.0).online_grid_spacing == 0.01
+end

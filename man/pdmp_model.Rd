@@ -2,40 +2,46 @@
 % Please edit documentation in R/sampler_specs.R
 \name{pdmp_model}
 \alias{pdmp_model}
-\alias{stan_pdmp_model}
+\alias{pdmp_model.numeric}
+\alias{pdmp_model.character}
 \title{Specify a PDMP target}
 \usage{
-pdmp_model(d, neg_gradient, hessian = NULL)
+pdmp_model(x, ...)
 
-stan_pdmp_model(
-  path_to_stanmodel,
+\method{pdmp_model}{numeric}(x, neg_gradient, hessian = NULL, ...)
+
+\method{pdmp_model}{character}(
+  x,
   standata,
   subsampling = NULL,
-  ...,
-  compile_options = stan_compile_options()
+  compile_options = stan_compile_options(),
+  ...
 )
 }
 \arguments{
-\item{d}{Number of unconstrained coordinates.}
+\item{x}{Number of unconstrained coordinates, or path to Stan source or a
+compiled Stan model.}
+
+\item{...}{Arguments forwarded to the model-specific method, including
+the negative gradient and Hessian, or the Stan data and subsampling specification.}
 
 \item{neg_gradient}{Function returning the negative gradient of the log density.}
 
 \item{hessian}{Optional function returning its Hessian.}
 
-\item{path_to_stanmodel}{Path to Stan source or a compiled model.}
-
 \item{standata}{Stan data list or JSON path.}
 
-\item{subsampling}{Optional specification from [stan_subsampling()].}
+\item{subsampling}{Optional specification from \code{\link[=stan_subsampling]{stan_subsampling()}}.}
 
-\item{...}{Additional named `subsampling_*` settings supported by
-[pdmp_sample_from_stanmodel()].}
-
-\item{compile_options}{Settings from [stan_compile_options()].}
+\item{compile_options}{Settings from \code{\link[=stan_compile_options]{stan_compile_options()}}.}
 }
 \value{
 An R model specification, usable with \code{\link[=pdmp_sample]{pdmp_sample()}}.
 }
 \description{
 Specify a PDMP target
+}
+\details{
+A numeric dimension dispatches to a model defined by R functions;
+a character path dispatches to a Stan model.
 }

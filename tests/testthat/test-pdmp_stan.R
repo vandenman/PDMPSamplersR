@@ -3,12 +3,15 @@
 
 # Pure R-side validation tests (don't call check_for_julia_setup)
 
-test_that("pdmp_sample_from_stanmodel validates input types", {
-  expect_error(pdmp_sample_from_stanmodel(123, "data.json"), "type")
-  expect_error(pdmp_sample_from_stanmodel("model.stan", 123), "type")
+test_that("Stan model sampling validates input types", {
+  expect_error(pdmp_model(123, "data.json"), "function")
+  model_file <- tempfile(fileext = ".stan")
+  file.create(model_file)
+  on.exit(unlink(model_file), add = TRUE)
+  expect_error(pdmp_model(model_file, 123), "data list or JSON path")
 })
 
-test_that("pdmp_sample_from_stanmodel accepts standata as list", {
+test_that("Stan model sampling accepts standata as list", {
   model_file <- tempfile(fileext = ".stan")
   file.create(model_file)
   on.exit(unlink(model_file), add = TRUE)
@@ -30,7 +33,7 @@ test_that("pdmp_sample_from_stanmodel accepts standata as list", {
   )
 
   expect_error(
-    pdmp_sample_from_stanmodel(model_file, list(N = 1)),
+    pdmp_sample(pdmp_model(model_file, list(N = 1)), zigzag(), thinning_strategy()),
     "SENTINEL_CHECK_SETUP"
   )
 
@@ -40,12 +43,12 @@ test_that("pdmp_sample_from_stanmodel accepts standata as list", {
   expect_false(file.exists(captured$file))
 })
 
-test_that("pdmp_sample_from_stanmodel validates file existence", {
-  expect_error(pdmp_sample_from_stanmodel("nonexistent.stan", "data.json"), "not found")
-  expect_error(pdmp_sample_from_stanmodel("nonexistent.so",   "data.json"), "not found")
+test_that("Stan model sampling validates file existence", {
+  expect_error(pdmp_sample(pdmp_model("nonexistent.stan", "data.json"), zigzag(), thinning_strategy()), "not found")
+  expect_error(pdmp_sample(pdmp_model("nonexistent.so", "data.json"), zigzag(), thinning_strategy()), "not found")
 })
 
-test_that("pdmp_sample_from_stanmodel no longer gates dependent slabs", {
+test_that("Stan model sampling no longer gates dependent slabs", {
   model_file <- tempfile(fileext = ".stan")
   data_file <- tempfile(fileext = ".json")
   file.create(model_file)
@@ -57,15 +60,10 @@ test_that("pdmp_sample_from_stanmodel no longer gates dependent slabs", {
     .package = "PDMPSamplersR"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
-      model_file,
-      data_file,
-      sticky = TRUE,
-      algorithm = "GridThinningStrategy",
-      can_stick = TRUE,
-      model_prior = bernoulli(0.5),
-      slab_prior = dense_gaussian_slab(0, matrix(1, 1, 1), coef = 1)
-    ),
+    pdmp_sample(pdmp_model(model_file, data_file), zigzag(),
+      aggregate_sticky(grid_thinning_strategy(N = 30L), bernoulli(0.5),
+        dense_gaussian_slab(0, matrix(1, 1, 1), coef = 1),
+        can_stick = TRUE)),
     "SENTINEL_SETUP"
   )
 })
@@ -87,7 +85,7 @@ test_that("dependent slab Stan validation happens before Julia setup", {
   )
 
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       model_file,
       data_file,
       sticky = FALSE,
@@ -98,7 +96,7 @@ test_that("dependent slab Stan validation happens before Julia setup", {
   )
 
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       model_file,
       data_file,
       sticky = TRUE,
@@ -109,7 +107,7 @@ test_that("dependent slab Stan validation happens before Julia setup", {
   )
 })
 
-test_that("pdmp_sample_from_stanmodel rejects wrong file extensions", {
+test_that("Stan model sampling rejects wrong file extensions", {
   # Create temp files with wrong extensions to test extension check
   wrong_ext <- tempfile(fileext = ".txt")
   data_file <- tempfile(fileext = ".json")
@@ -117,20 +115,20 @@ test_that("pdmp_sample_from_stanmodel rejects wrong file extensions", {
   file.create(data_file)
   on.exit({unlink(wrong_ext); unlink(data_file)})
 
-  expect_error(pdmp_sample_from_stanmodel(wrong_ext, data_file), "path_to_stanmodel")
+  expect_error(pdmp_sample(pdmp_model(wrong_ext, data_file), zigzag(), thinning_strategy()), "path_to_stanmodel")
 })
 
-test_that("pdmp_sample_from_stanmodel rejects wrong data extension", {
+test_that("Stan model sampling rejects wrong data extension", {
   model_file <- tempfile(fileext = ".stan")
   wrong_data <- tempfile(fileext = ".csv")
   file.create(model_file)
   file.create(wrong_data)
   on.exit({unlink(model_file); unlink(wrong_data)})
 
-  expect_error(pdmp_sample_from_stanmodel(model_file, wrong_data), "JSON")
+  expect_error(pdmp_sample(pdmp_model(model_file, wrong_data), zigzag(), thinning_strategy()), "JSON")
 })
 
-test_that("pdmp_sample_from_stanmodel runs one-dimensional named independent slab target", {
+test_that("Stan model sampling runs one-dimensional named independent slab target", {
   skip_on_cran()
   skip_if_no_pdmp_julia_backend()
 
@@ -154,27 +152,15 @@ test_that("pdmp_sample_from_stanmodel runs one-dimensional named independent sla
   write_stan_json(list(prior_only = 0L), data_file)
   write_stan_json(list(prior_only = 1L), prior_data_file)
 
-  result <- pdmp_sample_from_stanmodel(
-      stan_file,
-      data_file,
-      flow = "ZigZag",
-      algorithm = "GridThinningStrategy",
-      T = 1.0,
-      x0 = 0.2,
-      theta0 = 1,
-      grid_n = 3L,
-      grid_t_max = 0.1,
-      sticky = TRUE,
-      can_stick = TRUE,
-      model_prior = bernoulli(0.5),
-      slab_prior = dense_gaussian_slab(0, matrix(1 / (2 * pi), 1, 1), coef = "beta"),
-      show_progress = FALSE,
-      materialize = FALSE
-    )
+  result <- pdmp_sample(pdmp_model(stan_file, data_file), zigzag(),
+    aggregate_sticky(grid_thinning_strategy(N = 3L, t_max = 0.1), bernoulli(0.5),
+      dense_gaussian_slab(0, matrix(1 / (2 * pi), 1, 1), coef = "beta"),
+      can_stick = TRUE),
+    T = 1.0, x0 = 0.2, theta0 = 1, show_progress = FALSE, materialize = FALSE)
   expect_s3_class(result, "pdmp_result")
 })
 
-test_that("pdmp_sample_from_stanmodel runs with mvnormal Stan model", {
+test_that("Stan model sampling runs with mvnormal Stan model", {
   skip_on_cran()
   skip_if_no_pdmp_julia_backend()
 
@@ -198,12 +184,8 @@ test_that("pdmp_sample_from_stanmodel runs with mvnormal Stan model", {
   on.exit(unlink(data_path))
   write_stan_json(list(N = d, mu = mu, sigma = sigma), data_path)
 
-  result <- pdmp_sample_from_stanmodel(
-    model_path, data_path,
-    flow = "ZigZag", T = 1000,
-    flow_mean = mu, flow_cov = sigma,
-    show_progress = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(model_path, data_path), zigzag(mean = mu, cov = sigma), thinning_strategy(),
+    T = 1000, show_progress = FALSE)
 
   expect_s3_class(result, "pdmp_result")
   expect_equal(result$d, d)

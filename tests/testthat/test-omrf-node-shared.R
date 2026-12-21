@@ -99,10 +99,10 @@ test_that("public node-shared OMRF samples all PDMP routes full and subsampled",
     show_progress = FALSE, materialize = FALSE
   )
   for (flow in c("ZigZag", "BouncyParticle", "AdaptiveBoomerang")) {
-    full_fit <- do.call(pdmp_sample_from_stanmodel, c(
+    full_fit <- do.call(PDMPSamplersR:::.pdmp_sample_stan, c(
       common, list(flow = flow,
                   seed = if (flow == "ZigZag") 1801L else 1802L)))
-    subsampling_fit <- do.call(pdmp_sample_from_stanmodel, c(
+    subsampling_fit <- do.call(PDMPSamplersR:::.pdmp_sample_stan, c(
       common, list(flow = flow, subsampling = subsampling, t_warmup = 0.4,
                    seed = if (flow == "ZigZag") 1811L else 1812L)))
     expect_s3_class(full_fit, "pdmp_result")

@@ -89,23 +89,16 @@ run_checks <- identical(
 
 ```{r}
 #| eval: !expr run_checks
-common <- list(
-  path_to_stanmodel = riclpm_model, standata = riclpm_data,
-  algorithm = "GridThinningStrategy", T = 2,
-  grid_n = 8L, grid_t_max = 0.15,
-  sticky = TRUE, can_stick = "cross_lagged",
-  model_prior = betabernoulli(1, 2), slab_prior = slab,
-  show_progress = FALSE, materialize = FALSE
-)
-flows <- c("ZigZag", "BouncyParticle", "AdaptiveBoomerang")
-fits <- lapply(flows, function(flow) {
-  do.call(pdmp_sample_from_stanmodel, c(common, list(
-    flow = flow,
-    t_warmup = if (flow == "AdaptiveBoomerang") 0.4 else 0,
-    seed = 610L + match(flow, flows)
-  )))
-})
-names(fits) <- flows
+model <- pdmp_model(riclpm_model, riclpm_data)
+alg <- aggregate_sticky(grid_thinning_strategy(N = 8L, t_max = 0.15),
+                        betabernoulli(1, 2), slab, can_stick = "cross_lagged")
+flows <- list(ZigZag = zigzag(), BouncyParticle = bouncy_particle(),
+              AdaptiveBoomerang = adaptive_boomerang())
+warmups <- c(0, 0, 0.4)
+fits <- setNames(lapply(seq_along(flows), function(i) {
+  pdmp_sample(model, flows[[i]], alg, T = 2, t_warmup = warmups[i],
+              seed = 610L + i, show_progress = FALSE, materialize = FALSE)
+}), names(flows))
 stopifnot(all(vapply(fits, function(fit) fit$d > 0L, logical(1))))
 stopifnot(fits$AdaptiveBoomerang$stats$warmup_events > 0)
 stopifnot(fits$AdaptiveBoomerang$stats$main_events > 0)

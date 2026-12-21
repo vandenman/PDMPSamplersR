@@ -20,6 +20,34 @@ test_that("sampler specifications are validated R objects", {
   expect_error(brms_subsampling(2, use_anchor_bank = TRUE), "anchor updates")
 })
 
+test_that("pdmp_model dispatches on dimensions and Stan paths", {
+  hessian <- function(x) diag(2)
+  manual <- pdmp_model(2L, identity, hessian)
+  expect_identical(manual, pdmp_model(2, identity, hessian))
+  expect_identical(manual, pdmp_model(x = 2L, neg_gradient = identity, hessian = hessian))
+  expect_error(pdmp_model(list()), "numeric model dimension or a character path")
+
+  stan_file <- tempfile(fileext = ".stan")
+  data_file <- tempfile(fileext = ".json")
+  file.create(stan_file, data_file)
+  on.exit(unlink(c(stan_file, data_file)), add = TRUE)
+  data <- list(N = 2L, mu = c(0, 0), sigma = diag(2))
+  compile <- stan_compile_options(cache = TRUE, cache_dir = tempfile())
+  model <- pdmp_model(stan_file, data, compile_options = compile)
+  expect_s3_class(model, "stan_pdmp_model")
+  expect_identical(model, pdmp_model(x = stan_file, standata = data,
+                                    compile_options = compile))
+  expect_identical(model, unserialize(serialize(model, NULL)))
+  expect_identical(pdmp_model(stan_file, data_file)$standata, normalizePath(data_file))
+  subsampling <- stan_subsampling(2L, 1L, data, stan_residual_envelope(c(1, 1)))
+  subsampled <- pdmp_model(stan_file, data, subsampling = subsampling)
+  expect_identical(subsampled$subsampling, subsampling)
+  expect_true(stan_subsampling(2L, 1L, data, stan_residual_envelope(c(1, 1)),
+                               require_no_main_full_data = TRUE)$settings$subsampling_require_no_main_full_data)
+  expect_identical(subsampled, pdmp_model(x = stan_file, standata = data, subsampling = subsampling))
+  expect_error(pdmp_model(stan_file, 2), "data list or JSON path")
+})
+
 test_that("objects normalize without overwriting legacy settings", {
   algorithm <- sticky(grid_thinning_strategy(N = 12L, N_min = 4L, bound = "constant"), c(0.4, Inf))
   settings <- PDMPSamplersR:::.resolve_sampler_specs(
@@ -33,12 +61,17 @@ test_that("objects normalize without overwriting legacy settings", {
   expect_null(settings$model_prior)
   expect_error(PDMPSamplersR:::.resolve_sampler_specs(zigzag(), algorithm,
     sampler_control(), "grid_n", "manual"), "belong inside")
-  expect_error(PDMPSamplersR:::.resolve_sampler_specs(zigzag(), algorithm,
-    sampler_control(grid_n_min = 8L), character(), "manual"), "Conflicting")
   model <- pdmp_model(2, identity)
-  expect_error(pdmp_sample(model, zigzag(), algorithm, grid_n = 3L), "belong inside")
-  expect_error(pdmp_sample(model, zigzag(), algorithm, sticky = TRUE), "belong inside")
+  expect_error(pdmp_sample(model, zigzag(), algorithm, grid_n = 3L), "unused argument|must be (used|empty)")
+  expect_error(pdmp_sample(model, zigzag(), algorithm, sticky = TRUE), "unused argument|must be (used|empty)")
   expect_error(pdmp_sample(model, zigzag(3), algorithm), "dimension")
+  expect_error(pdmp_sample(model, "ZigZag", algorithm), "flow constructor")
+  expect_error(pdmp_sample(model, zigzag(), "GridThinningStrategy"), "algorithm constructor")
+  expect_error(pdmp_sample(identity, d = 2L), "pdmp_model")
+  expect_error(brm_pdmp(y ~ x, data.frame(y=1:2, x=1:2), flow="ZigZag"), "flow constructor")
+  expect_error(brm_pdmp(y ~ x, data.frame(y=1:2, x=1:2), grid_n=10L), "specifications")
+  expect_error(brm_pdmp(y ~ x, data.frame(y=1:2, x=1:2), subsample_size=1L), "specifications")
+  expect_false("pdmp_sample_from_stanmodel" %in% getNamespaceExports("PDMPSamplersR"))
 })
 
 test_that("direct rates and prior-based specifications resolve masks correctly", {
@@ -79,14 +112,14 @@ test_that("brms maps direct rates without treating them as prior densities", {
     release_rates = rep(.4,3), infer_sticky_mask = TRUE), "unsupported")
 })
 
-test_that("object-based sampling preserves the legacy target and seed", {
+test_that("object specifications preserve the bridge target and seed", {
   skip_on_cran()
   skip_if_no_pdmp_julia_backend()
   grad <- identity
   hess <- function(x) diag(2)
   model <- pdmp_model(2, grad, hess)
   rate <- 0.4
-  legacy <- pdmp_sample(f = grad, d = 2, hessian = hess,
+  bridge <- PDMPSamplersR:::.pdmp_sample_manual(f = grad, d = 2, hessian = hess,
     x0 = c(.1,.2), theta0 = c(1,-1),
     flow = "ZigZag", algorithm = "GridThinningStrategy", grid_n = 20L,
     sticky = TRUE, can_stick = c(TRUE,FALSE), model_prior = bernoulli(.5),
@@ -96,7 +129,7 @@ test_that("object-based sampling preserves the legacy target and seed", {
   prior <- pdmp_sample(model = model, flow = zigzag(),
     algorithm = sticky(grid_thinning_strategy(), model_prior = bernoulli(c(.5,1)), slab_density_at_zero = rate),
     x0 = c(.1,.2), theta0 = c(1,-1), T = 30, seed = 42, show_progress = FALSE)
-  expect_equal(discretize(object, dt = .5), discretize(legacy, dt = .5), tolerance = 1e-10)
+  expect_equal(discretize(object, dt = .5), discretize(bridge, dt = .5), tolerance = 1e-10)
   expect_equal(discretize(prior, dt = .5), discretize(object, dt = .5), tolerance = 1e-10)
   expect_equal(inclusion_probs(object)[2], 1)
 })
@@ -121,7 +154,7 @@ test_that("Stan models use the same object-based sampler with explicit rates", {
   skip_if_no_pdmp_julia_backend()
   file <- system.file("stan", "models", "mvnormal.stan", package = "PDMPSamplersR")
   skip_if(!nzchar(file))
-  model <- stan_pdmp_model(file, list(N = 2L, mu = c(0,0), sigma = diag(2)),
+  model <- pdmp_model(file, list(N = 2L, mu = c(0,0), sigma = diag(2)),
     compile_options = stan_compile_options(cache = TRUE, cache_dir = tempfile()))
   result <- pdmp_sample(model, zigzag(2), sticky(grid_thinning_strategy(), c(.4, Inf)),
                         T = 20, seed = 42, show_progress = FALSE)

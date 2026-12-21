@@ -6,10 +6,10 @@
 \alias{pdmp_sample.stan_pdmp_model}
 \title{Sample a PDMP model}
 \usage{
-pdmp_sample(f, ..., model)
+pdmp_sample(model, ...)
 
 \method{pdmp_sample}{pdmp_model}(
-  f,
+  model,
   flow = zigzag(),
   algorithm = grid_thinning_strategy(),
   T = 50000,
@@ -21,12 +21,18 @@ pdmp_sample(f, ..., model)
   n_chains = 1L,
   threaded = FALSE,
   show_progress = TRUE,
+  materialize = TRUE,
+  trace_storage = c("dense", "streaming"),
+  streaming_trace_directory = NULL,
+  streaming_trace_buffer_events = 4096L,
+  online_summaries = NULL,
+  support_boundary = support_boundary_control(),
   control = sampler_control(),
   ...
 )
 
 \method{pdmp_sample}{stan_pdmp_model}(
-  f,
+  model,
   flow = zigzag(),
   algorithm = grid_thinning_strategy(),
   T = 50000,
@@ -38,31 +44,35 @@ pdmp_sample(f, ..., model)
   n_chains = 1L,
   threaded = FALSE,
   show_progress = TRUE,
+  materialize = TRUE,
+  trace_storage = c("dense", "streaming"),
+  streaming_trace_directory = NULL,
+  streaming_trace_buffer_events = 4096L,
+  online_summaries = NULL,
+  support_boundary = support_boundary_control(),
   control = sampler_control(),
+  free0 = NULL,
+  stored_velocity0 = NULL,
   ...
 )
 }
 \arguments{
-\item{f}{A model from \code{\link[=pdmp_model]{pdmp_model()}} or \code{\link[=stan_pdmp_model]{stan_pdmp_model()}}. A negative
-gradient function is accepted by the \link[=pdmp_sample_legacy]{legacy interface}.}
+\item{model}{A model from \code{\link[=pdmp_model]{pdmp_model()}}.}
 
-\item{...}{Additional run settings forwarded to the relevant sampler.}
-
-\item{model}{Optional named alias for the first argument when it is a model
-specification from \code{\link[=pdmp_model]{pdmp_model()}} or \code{\link[=stan_pdmp_model]{stan_pdmp_model()}}.}
+\item{...}{Run settings forwarded to the relevant model method.}
 
 \item{flow}{Dynamics from \code{\link[=zigzag]{zigzag()}} or another flow constructor.}
 
 \item{algorithm}{Event-time strategy from \code{\link[=grid_thinning_strategy]{grid_thinning_strategy()}},
-\code{\link[=thinning_strategy]{thinning_strategy()}} or \code{\link[=sticky]{sticky()}}.}
+\code{\link[=thinning_strategy]{thinning_strategy()}} or a sticky strategy.}
 
-\item{T}{Length of the main run in continuous-time units.}
+\item{T}{Length of the retained run in continuous-time units.}
 
 \item{t0}{Starting time.}
 
-\item{t_warmup}{Length of the warmup interval before the main run.}
+\item{t_warmup}{Warmup duration before the retained run.}
 
-\item{x0}{Optional initial parameter vector.}
+\item{x0}{Optional initial position vector.}
 
 \item{theta0}{Optional initial velocity vector.}
 
@@ -74,15 +84,31 @@ specification from \code{\link[=pdmp_model]{pdmp_model()}} or \code{\link[=stan_
 
 \item{show_progress}{Whether to show progress.}
 
+\item{materialize}{Extract the chain skeleton into R immediately, allowing
+serialization. Set to \code{FALSE} to retain the live Julia reference.}
+
+\item{trace_storage}{Store the path in memory (\code{"dense"}) or on disk (\code{"streaming"}).}
+
+\item{streaming_trace_directory}{Directory for streamed traces.}
+
+\item{streaming_trace_buffer_events}{Number of events buffered before writing.}
+
+\item{online_summaries}{Optional \code{\link[=online_summary_options]{online_summary_options()}} for streamed traces.}
+
+\item{support_boundary}{Controls from \code{\link[=support_boundary_control]{support_boundary_control()}}.}
+
 \item{control}{Additional call-local \code{\link[=sampler_control]{sampler_control()}} settings.}
+
+\item{free0, stored_velocity0}{Optional initial sticky state for a Stan model.
+Supply both the free-coordinate mask and the stored velocities.}
 }
 \value{
 A \code{pdmp_result} with continuous-time summaries and discretization.
 }
 \description{
-Compose a model, deterministic dynamics and event-time strategy, then run
-the resulting sampler. Model and sampler specifications are reusable R
-objects; each call constructs fresh Julia sampling state.
+Compose a model, deterministic dynamics and event-time strategy. Model and
+sampler specifications are reusable R objects; each call constructs fresh
+Julia sampling state.
 }
 \examples{
 \dontshow{if (FALSE) withAutoprint(\{ # examplesIf}
@@ -93,5 +119,5 @@ inclusion_probs(result)
 \dontshow{\}) # examplesIf}
 }
 \seealso{
-\link{pdmp_sample_legacy}, \code{\link[=brm_pdmp]{brm_pdmp()}}
+\code{\link[=brm_pdmp]{brm_pdmp()}}
 }

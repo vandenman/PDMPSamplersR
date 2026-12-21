@@ -215,8 +215,8 @@ map_can_stick <- function(unc_names, supported_coef_names = NULL, user_can_stick
 #'
 #' @param unc_names Character vector from `BridgeStan::param_unc_names()`.
 #' @param supported_coef_names Optional character vector of supported
-#'   coefficient names from brms metadata. If omitted, uses legacy raw
-#'   name matching over `unc_names`.
+#'   coefficient names from brms metadata. If omitted, matches the raw
+#'   names in `unc_names`.
 #' @return Character vector of stickable coefficient names.
 #' @keywords internal
 stickable_coef_names <- function(unc_names, supported_coef_names = NULL) {

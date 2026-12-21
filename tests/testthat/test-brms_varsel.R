@@ -41,13 +41,10 @@ shared_gaussian_data <- function() {
 shared_gaussian_sticky_fit <- function() {
   if (!is.null(.varsel_cache$fit)) return(.varsel_cache$fit)
   df <- shared_gaussian_data()
-  .varsel_cache$fit <- brm_pdmp(
-    y ~ x1 + x2 + x3 + x4 + x5 + x6, data = df, family = gaussian(),
-    prior = brms::prior(normal(0, 5), class = b),
-    flow = "ZigZag", algorithm = "GridThinningStrategy",
-    T = 10000, show_progress = FALSE,
-    sticky = TRUE, model_prior = bernoulli(0.5)
-  )
+  .varsel_cache$fit <- brm_pdmp(y ~ x1 + x2 + x3 + x4 + x5 + x6, flow = zigzag(),
+    algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(0.5)), data = df,
+    family = gaussian(), prior = brms::prior(normal(0, 5), class = b), T = 10000,
+    show_progress = FALSE)
   .varsel_cache$fit
 }
 
@@ -98,13 +95,10 @@ test_that("brm_pdmp sticky: sparse logistic regression", {
   df <- data.frame(y = y, X)
 
   formula <- y ~ x1 + x2 + x3 + x4 + x5 + x6
-  fit <- brm_pdmp(
-    formula, data = df, family = brms::bernoulli(),
-    prior = brms::prior(normal(0, 5), class = b),
-    flow = "ZigZag", algorithm = "GridThinningStrategy",
-    T = 10000, show_progress = FALSE,
-    sticky = TRUE, model_prior = bernoulli(0.5)
-  )
+  fit <- brm_pdmp(formula, flow = zigzag(),
+    algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(0.5)), data = df,
+    family = brms::bernoulli(), prior = brms::prior(normal(0, 5), class = b), T = 10000,
+    show_progress = FALSE)
 
   expect_s3_class(fit, "brmsfit")
   sticky_meta <- attr(fit, "sticky")
@@ -138,10 +132,9 @@ test_that("brm_pdmp: sticky=FALSE (default) unchanged", {
   skip_if_no_slow_tests()
 
   df <- shared_gaussian_data()
-  fit <- brm_pdmp(y ~ x1 + x2 + x3 + x4 + x5 + x6, data = df,
-                  family = gaussian(),
-                  flow = "ZigZag", algorithm = "GridThinningStrategy",
-                  T = 3000, show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x1 + x2 + x3 + x4 + x5 + x6, flow = zigzag(),
+    algorithm = grid_thinning_strategy(N = 30L), data = df, family = gaussian(), T = 3000,
+    show_progress = FALSE)
 
   expect_s3_class(fit, "brmsfit")
   expect_null(attr(fit, "sticky"))
@@ -156,7 +149,7 @@ test_that("brm_pdmp sticky: errors without model_prior", {
 
   df <- data.frame(y = rnorm(10), x = rnorm(10))
   expect_error(
-    brm_pdmp(y ~ x, data = df, family = gaussian(),
+    PDMPSamplersR:::.brm_pdmp(y ~ x, data = df, family = gaussian(),
              prior = brms::prior(normal(0, 5), class = b),
              flow = "ZigZag", algorithm = "GridThinningStrategy",
              T = 1000, show_progress = FALSE, sticky = TRUE),
@@ -169,11 +162,10 @@ test_that("brm_pdmp sticky: unsupported prior triggers informative error", {
 
   df <- data.frame(y = rnorm(50), x = rnorm(50))
   expect_error(
-    brm_pdmp(y ~ x, data = df, family = gaussian(),
-             prior = brms::prior(cauchy(0, 2.5), class = b),
-             flow = "ZigZag", algorithm = "GridThinningStrategy",
-             T = 1000, show_progress = FALSE,
-             sticky = TRUE, model_prior = bernoulli(0.5)),
+    brm_pdmp(y ~ x, flow = zigzag(),
+      algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(0.5)), data = df,
+      family = gaussian(), prior = brms::prior(cauchy(0, 2.5), class = b), T = 1000,
+      show_progress = FALSE),
     "allowlist|parameter_prior"
   )
 })
@@ -195,14 +187,10 @@ test_that("brm_pdmp sticky: works with subsampled gradients", {
   df <- data.frame(y = as.numeric(y), X)
 
   formula <- y ~ x1 + x2 + x3 + x4 + x5 + x6
-  fit <- brm_pdmp(
-    formula, data = df, family = gaussian(),
-    prior = brms::set_prior("normal(0, 5)", class = "b"),
-    flow = "ZigZag", algorithm = "GridThinningStrategy",
-    T = 10000, t_warmup = 2000, show_progress = FALSE,
-    sticky = TRUE, model_prior = bernoulli(0.5),
-    subsample_size = 50L
-  )
+  fit <- brm_pdmp(formula, flow = zigzag(),
+    algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(0.5)), data = df,
+    family = gaussian(), prior = brms::set_prior("normal(0, 5)", class = "b"), T = 10000,
+    t_warmup = 2000, show_progress = FALSE, subsampling = brms_subsampling(50L))
 
   expect_s3_class(fit, "brmsfit")
   sticky_meta <- attr(fit, "sticky")
@@ -229,13 +217,10 @@ test_that("brm_pdmp sticky: beta-bernoulli prior works", {
   df <- shared_gaussian_data()
   d <- .varsel_cache$d
 
-  fit <- brm_pdmp(
-    y ~ x1 + x2 + x3 + x4 + x5 + x6, data = df, family = gaussian(),
-    prior = brms::prior(normal(0, 5), class = b),
-    flow = "ZigZag", algorithm = "GridThinningStrategy",
-    T = 8000, show_progress = FALSE,
-    sticky = TRUE, model_prior = betabernoulli(1, 1)
-  )
+  fit <- brm_pdmp(y ~ x1 + x2 + x3 + x4 + x5 + x6, flow = zigzag(),
+    algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = betabernoulli(1, 1)),
+    data = df, family = gaussian(), prior = brms::prior(normal(0, 5), class = b), T = 8000,
+    show_progress = FALSE)
 
   sticky_meta <- attr(fit, "sticky")
   expect_false(is.null(sticky_meta))
@@ -267,13 +252,10 @@ test_that("brm_pdmp sticky: correlated design surfaces inclusion dilution", {
   df <- data.frame(y = as.numeric(y), X)
 
   formula <- y ~ x1 + x2 + x3 + x4 + x5 + x6
-  fit <- brm_pdmp(
-    formula, data = df, family = gaussian(),
-    prior = brms::set_prior("normal(0, 5)", class = "b"),
-    flow = "ZigZag", algorithm = "GridThinningStrategy",
-    T = 15000, show_progress = FALSE,
-    sticky = TRUE, model_prior = bernoulli(0.5)
-  )
+  fit <- brm_pdmp(formula, flow = zigzag(),
+    algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(0.5)), data = df,
+    family = gaussian(), prior = brms::set_prior("normal(0, 5)", class = "b"), T = 15000,
+    show_progress = FALSE)
 
   sticky_meta <- attr(fit, "sticky")
   expect_false(is.null(sticky_meta))
@@ -332,22 +314,16 @@ test_that("brm_pdmp sticky subsampled: anchor-update count does not alter active
   df <- data.frame(y = as.numeric(y), X)
   formula <- y ~ x1 + x2 + x3 + x4 + x5 + x6
 
-  fit_few <- brm_pdmp(
-    formula, data = df, family = gaussian(),
-    prior = brms::set_prior("normal(0, 5)", class = "b"),
-    flow = "ZigZag", algorithm = "GridThinningStrategy",
-    T = 10000, t_warmup = 2000, show_progress = FALSE,
-    sticky = TRUE, model_prior = bernoulli(0.5),
-    subsample_size = 50L, n_anchor_updates = 3L
-  )
-  fit_many <- brm_pdmp(
-    formula, data = df, family = gaussian(),
-    prior = brms::set_prior("normal(0, 5)", class = "b"),
-    flow = "ZigZag", algorithm = "GridThinningStrategy",
-    T = 10000, t_warmup = 2000, show_progress = FALSE,
-    sticky = TRUE, model_prior = bernoulli(0.5),
-    subsample_size = 50L, n_anchor_updates = 15L
-  )
+  fit_few <- brm_pdmp(formula, flow = zigzag(),
+    algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(0.5)), data = df,
+    family = gaussian(), prior = brms::set_prior("normal(0, 5)", class = "b"), T = 10000,
+    t_warmup = 2000, show_progress = FALSE,
+    subsampling = brms_subsampling(50L, n_anchor_updates = 3L))
+  fit_many <- brm_pdmp(formula, flow = zigzag(),
+    algorithm = sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(0.5)), data = df,
+    family = gaussian(), prior = brms::set_prior("normal(0, 5)", class = "b"), T = 10000,
+    t_warmup = 2000, show_progress = FALSE,
+    subsampling = brms_subsampling(50L, n_anchor_updates = 15L))
 
   incl_few  <- attr(fit_few,  "sticky")$inclusion_probs$chain1
   incl_many <- attr(fit_many, "sticky")$inclusion_probs$chain1

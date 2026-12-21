@@ -2,9 +2,8 @@ test_that("estimators pool chains by run length, as in PDMPSamplers.jl", {
   skip_if_no_pdmp_julia_backend()
 
   neg_gradient <- function(x) x - c(1, -1)
-  result <- pdmp_sample(neg_gradient, d = 2, flow = "ZigZag",
-                        algorithm = "GridThinningStrategy", T = 2000,
-                        n_chains = 2L, seed = 1L, show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(2, neg_gradient), zigzag(), grid_thinning_strategy(N = 30L), T = 2000,
+    n_chains = 2L, seed = 1L, show_progress = FALSE)
 
   # Both main runs last T, so each chain gets weight 1/2.
   m1 <- mean(result, chain = 1)
@@ -38,8 +37,7 @@ test_that("T is the length of the main run, after the warmup", {
   skip_if_no_pdmp_julia_backend()
 
   neg_gradient <- function(x) x
-  result <- pdmp_sample(neg_gradient, d = 1, flow = "ZigZag",
-                        algorithm = "GridThinningStrategy", T = 1000,
-                        t_warmup = 500, seed = 1L, show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(1, neg_gradient), zigzag(), grid_thinning_strategy(N = 30L), T = 1000,
+    t_warmup = 500, seed = 1L, show_progress = FALSE)
   expect_equal(nrow(discretize(result, dt = 1)), 1001L)
 })

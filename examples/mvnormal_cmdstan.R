@@ -10,8 +10,7 @@ theme_set(
     theme(geom = element_geom(pointshape = 21, pointsize = 15, fill = scales::alpha("grey", .5)))
 )
 
-stan_model_dir <- path("stan", "models")
-stan_data_dir  <- path("stan", "data")
+stan_model_dir <- system.file("stan", "models", package = "PDMPSamplersR")
 
 set.seed(123)
 d <- 5
@@ -19,18 +18,17 @@ mean_vec <- rnorm(d, 0, 2)
 cov_matrix <- stats::rWishart(1, df = d + 2, Sigma = diag(d))[, , 1]
 stan_data <- list(N = 5, mu = mean_vec, sigma = cov_matrix)
 
-data_path <- path(stan_data_dir, "mvnormal_data.json")
-write_stan_json(stan_data, data_path)
 
 model_path <- path(stan_model_dir, "mvnormal.stan")
-result <- PDMPSamplersR::pdmp_sample_from_stanmodel(model_path, data_path, flow = "ZigZag", T = 10000, flow_mean = mean_vec, flow_cov = cov_matrix)
+result <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(mean = mean_vec, cov = cov_matrix),
+                      thinning_strategy(), T = 10000)
 
 result
-cov(result[[1]]) - cov_matrix
-colMeans(result[[1]]) - mean_vec
+cov(result) - cov_matrix
+mean(result) - mean_vec
 
-est_mean <- colMeans(result[[1]])
-est_cov  <- cov(result[[1]])
+est_mean <- mean(result)
+est_cov  <- cov(result)
 
 tib <- tibble(
   truth       = c(mean_vec, cov_matrix[lower.tri(cov_matrix, diag = TRUE)]),
@@ -46,13 +44,14 @@ ggplot(tib, aes(x = truth, y = estimate_zz)) +
   theme_bw(base_size = 30) +
   labs(title = "ZigZag PDMP", x = "True value", y = "Estimated value")
 
-result2 <- PDMPSamplersR::pdmp_sample_from_stanmodel(model_path, data_path, flow = "ZigZag", alg = "GridThinningStrategy", T = 10000)
+result2 <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(),
+                       grid_thinning_strategy(N = 30L), T = 10000)
 result2
-cov(result2[[1]]) - cov_matrix
-colMeans(result2[[1]]) - mean_vec
+cov(result2) - cov_matrix
+mean(result2) - mean_vec
 
-est_mean <- colMeans(result2[[1]])
-est_cov  <- cov(result2[[1]])
+est_mean <- mean(result2)
+est_cov  <- cov(result2)
 
 tib <- tibble(
   truth       = c(mean_vec, cov_matrix[lower.tri(cov_matrix, diag = TRUE)]),
@@ -76,21 +75,14 @@ cov_matrix <- stats::rWishart(1, df = d + 2, Sigma = diag(d))[, , 1]
 cov_matrix <- diag(diag(cov_matrix))
 stan_data <- list(N = d, mu = mean_vec, sigma = cov_matrix)
 
-data_path <- path(stan_data_dir, "mvnormal_spike_and_slab_data.json")
-write_stan_json(stan_data, data_path)
 
 
 prior_incl_prob <- seq(0.1, 0.9, length.out = d)
-result3 <- PDMPSamplersR::pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  alg = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, d),
-  model_prior = bernoulli(prior_incl_prob),
-  parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix)))
-)
+alg <- sticky(grid_thinning_strategy(N = 30L), model_prior = bernoulli(prior_incl_prob),
+              slab_density_at_zero = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))))
+result3 <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(), alg, T = 10000)
 
-tib <- tibble(true = prior_incl_prob, est  = colMeans(result3[[1]] != 0))
+tib <- tibble(true = prior_incl_prob, est  = inclusion_probs(result3))
 ggplot(tib, aes(x = true, y = est)) +
   geom_abline(slope = 1, intercept = 0, color = "grey", alpha = .8) +
   geom_point() +
@@ -107,19 +99,12 @@ stan_data <- list(N = d, mu = mean_vec, sigma = cov_matrix)
 
 prior_incl_prob <- seq(0.1, 0.9, length.out = d)
 
-data_path <- path(stan_data_dir, "mvnormal_spike_and_slab_data2.json")
-write_stan_json(stan_data, data_path)
 
-result4 <- PDMPSamplersR::pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  alg = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, d),
-  model_prior = bernoulli(prior_incl_prob),
-  parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix)))
-)
+alg <- aggregate_sticky(grid_thinning_strategy(N = 30L), bernoulli(prior_incl_prob),
+                        dense_gaussian_slab(mean_vec, cov_matrix, coef = "x"))
+result4 <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(), alg, T = 10000)
 
-tib <- tibble(true = prior_incl_prob, est  = colMeans(result4[[1]] != 0))
+tib <- tibble(true = prior_incl_prob, est  = inclusion_probs(result4))
 ggplot(tib, aes(x = true, y = est)) +
   geom_abline(slope = 1, intercept = 0, color = "grey", alpha = .8) +
   geom_point() +
@@ -160,25 +145,18 @@ beta_binomial_pmf <- function(k, d, a, b, log = FALSE, individual_model = FALSE)
 # beta_binomial_pmf(0:d, d, model_prior$a, model_prior$b)
 prior_incl_prob <- rep(model_prior$a / (model_prior$a + model_prior$b), d)
 
-data_path <- path(stan_data_dir, "mvnormal_spike_and_slab_data_beta_binomial.json")
-write_stan_json(stan_data, data_path)
 
-result5 <- PDMPSamplersR::pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  alg = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, d),
-  model_prior = bernoulli(prior_incl_prob),
-  parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix)))
-)
+alg <- sticky(grid_thinning_strategy(N = 30L), model_prior = model_prior,
+              slab_density_at_zero = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))))
+result5 <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(), alg, T = 10000)
 
-tib_incl <- tibble(true = prior_incl_prob, est  = colMeans(result5[[1]] != 0))
+tib_incl <- tibble(true = prior_incl_prob, est  = inclusion_probs(result5))
 plt_incl <- ggplot(tib_incl, aes(x = true, y = est)) +
   geom_abline(slope = 1, intercept = 0, color = "grey", alpha = .8) +
   geom_point() +
   labs(title = "Inclusion probabilities", x = "True inclusion probability", y = "Estimated inclusion probability")
 
-model_frequencies <- table(apply(1L * (result5[[1]] != 0), 1L, paste0, collapse = ""))
+model_frequencies <- table(apply(1L * (discretize(result5) != 0), 1L, paste0, collapse = ""))
 model_probabilities <- model_frequencies / sum(model_frequencies)
 
 # the no. 1s in the models
@@ -218,25 +196,16 @@ cor(coef(fit), c(intercept, beta))
 sqrt(mean((coef(fit) - c(intercept, beta))^2))
 
 stan_data <- list(N = n, D = d, X = X, y = y, sd_prior = .1)
-data_path <- path(stan_data_dir, "logistic_regression_data.json")
 model_path <- path(stan_model_dir, "logistic_regression.stan")
-write_stan_json(stan_data, data_path)
 
-result_lr <- PDMPSamplersR::pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  alg = "GridThinningStrategy",
-  sticky = TRUE,
-  can_stick = c(FALSE, rep(TRUE, d)), # first parameter is intercept, which is always included
-  model_prior = bernoulli(0.5),
-  parameter_prior = dnorm(rep(0, d+1))
-)
+alg <- sticky(grid_thinning_strategy(N = 30L), c(Inf, rep(dnorm(0), d)))
+result_lr <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(), alg, T = 10000)
 
 tib_lr <- tibble(
   true   = rep(c(intercept, beta), 2),
-  est    = c(colMeans(result_lr[[1]]), coef(fit)),
+  est    = c(mean(result_lr), coef(fit)),
   how    = rep(c("Bayes", "Frequentist"), each = d + 1),
-  p_incl = c(colMeans(result_lr[[1]] != 0), rep(1, d+1)),
+  p_incl = c(inclusion_probs(result_lr), rep(1, d+1)),
   param  = rep(c("intercept", rep("beta", d)), 2)
 )
 plt_recovery <- ggplot(tib_lr, aes(x = true, y = est, fill = how, shape = param)) +
@@ -256,18 +225,9 @@ plt_recovery / plt_incl_vs_value
 # fs::file_delete("stan/models/logistic_regression_model.so")
 sd_prior <- 10
 stan_data <- list(N = n, D = d, X = X, y = y, sd_prior = sd_prior)
-data_path <- path(stan_data_dir, "logistic_regression_data_sd_10.json")
-write_stan_json(stan_data, data_path)
 
-result_lr_sd10 <- PDMPSamplersR::pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 20000,
-  alg = "GridThinningStrategy",
-  sticky = TRUE,
-  can_stick = c(FALSE, rep(TRUE, d)), # first parameter is intercept, which is always included
-  model_prior = bernoulli(0.5),
-  parameter_prior = dnorm(rep(0, d+1), 0, sd_prior)
-)
+alg <- sticky(grid_thinning_strategy(N = 30L), c(Inf, rep(dnorm(0, 0, sd_prior), d)))
+result_lr_sd10 <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(), alg, T = 20000)
 
 # lib = "stan/models/logistic_regression_model.so"
 # JuliaCall::julia_eval(sprintf("begin
@@ -277,9 +237,9 @@ result_lr_sd10 <- PDMPSamplersR::pdmp_sample_from_stanmodel(
 
 tib_lr <- tibble(
   true   = rep(c(intercept, beta), 2),
-  est    = c(colMeans(result_lr_sd10[[1]]), coef(fit)),
+  est    = c(mean(result_lr_sd10), coef(fit)),
   how    = rep(c("Bayes", "Frequentist"), each = d + 1),
-  p_incl = c(colMeans(result_lr_sd10[[1]] != 0), rep(1, d+1)),
+  p_incl = c(inclusion_probs(result_lr_sd10), rep(1, d+1)),
   param  = rep(c("intercept", rep("beta", d)), 2)
 )
 plt_recovery <- ggplot(tib_lr, aes(x = true, y = est, fill = how, shape = param)) +
@@ -313,21 +273,11 @@ rscale <- 1.0
 analytic_results <- BayesFactor::ttestBF(x = x1, y = x2, rscale = rscale)
 
 stan_data <- list(nx = nx, ny = ny, x = x1, y = x2, rscale = rscale)
-data_path <- path(stan_data_dir, "ttest_data.json")
 model_path <- path(stan_model_dir, "ttest.stan")
-write_stan_json(stan_data, data_path)
 
 # ignore this for now
-result_ttest <- PDMPSamplersR::pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 100000,
-  alg = "GridThinningStrategy",
-  grid_n = 30,
-  sticky = TRUE,
-  can_stick = c(FALSE, TRUE, FALSE), # grand mean, delta, sigma
-  model_prior = bernoulli(0.5),
-  parameter_prior = rep(dcauchy(0, 0, rscale), 3)
-)
+alg <- sticky(grid_thinning_strategy(N = 30L), c(Inf, dcauchy(0, 0, rscale), Inf))
+result_ttest <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(), alg, T = 100000)
 
 prior_inclusion_prob <- 0.5
 posterior_inclusion_prob <- inclusion_probs(result_ttest)[2]

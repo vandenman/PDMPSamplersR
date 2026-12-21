@@ -106,16 +106,11 @@ mean_vec   <- rnorm(d, 0, 2)
 cov_matrix <- stats::rWishart(1, df = d + 2, Sigma = diag(d))[, , 1]
 stan_data  <- list(N = d, mu = mean_vec, sigma = cov_matrix)
 
-data_path <- tempfile(fileext = ".json")
-write_stan_json(stan_data, data_path)
-
 model_path <- path(stan_model_dir, "mvnormal.stan")
 
-result <- pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  flow_mean = mean_vec, flow_cov = cov_matrix
-)
+model <- pdmp_model(model_path, stan_data)
+flow <- zigzag(mean = mean_vec, cov = cov_matrix)
+result <- pdmp_sample(model, flow, thinning_strategy(), T = 10000)
 ```
 
 Compare estimated and true means and covariances:
@@ -146,10 +141,8 @@ The same target, but using the `GridThinningStrategy` algorithm.
 
 ```{r}
 #| label: mvnormal-grid
-result2 <- pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", algorithm = "GridThinningStrategy", T = 10000
-)
+result2 <- pdmp_sample(pdmp_model(model_path, stan_data), zigzag(),
+                       grid_thinning_strategy(N = 30L), T = 10000)
 ```
 
 ```{r}
@@ -187,19 +180,13 @@ cov_matrix <- stats::rWishart(1, df = d + 2, Sigma = diag(d))[, , 1]
 cov_matrix <- diag(diag(cov_matrix))
 stan_data  <- list(N = d, mu = mean_vec, sigma = cov_matrix)
 
-data_path <- tempfile(fileext = ".json")
-write_stan_json(stan_data, data_path)
-
 prior_incl_prob <- seq(0.1, 0.9, length.out = d)
 
-result3 <- pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, d),
-  model_prior = bernoulli(prior_incl_prob),
-  parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix)))
-)
+model <- pdmp_model(model_path, stan_data)
+alg <- sticky(grid_thinning_strategy(N = 30L),
+              model_prior = bernoulli(prior_incl_prob),
+              slab_density_at_zero = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))))
+result3 <- pdmp_sample(model, zigzag(), alg, T = 10000)
 ```
 
 ```{r}
@@ -236,19 +223,12 @@ mean_vec   <- rep(0, d)
 cov_matrix <- stats::rWishart(1, df = d + 2, Sigma = diag(d))[, , 1]
 stan_data  <- list(N = d, mu = mean_vec, sigma = cov_matrix)
 
-data_path <- tempfile(fileext = ".json")
-write_stan_json(stan_data, data_path)
-
 prior_incl_prob <- seq(0.1, 0.9, length.out = d)
 
-result4 <- pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, d),
-  model_prior = bernoulli(prior_incl_prob),
-  slab_prior = dense_gaussian_slab(mean_vec, cov_matrix, coef = "x")
-)
+model <- pdmp_model(model_path, stan_data)
+slab <- dense_gaussian_slab(mean_vec, cov_matrix, coef = "x")
+alg <- aggregate_sticky(grid_thinning_strategy(N = 30L), bernoulli(prior_incl_prob), slab)
+result4 <- pdmp_sample(model, zigzag(), alg, T = 10000)
 ```
 
 ```{r}
@@ -285,20 +265,13 @@ cov_matrix <- stats::rWishart(1, df = d + 2, Sigma = diag(d))[, , 1]
 cov_matrix <- diag(diag(cov_matrix))
 stan_data  <- list(N = d, mu = mean_vec, sigma = cov_matrix)
 
-data_path <- tempfile(fileext = ".json")
-write_stan_json(stan_data, data_path)
-
 mp <- betabernoulli(1, 1)
 prior_incl_prob <- rep(mp$a / (mp$a + mp$b), d)
 
-result5 <- pdmp_sample_from_stanmodel(
-  model_path, data_path,
-  flow = "ZigZag", T = 10000,
-  algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, d),
-  model_prior = mp,
-  parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix)))
-)
+model <- pdmp_model(model_path, stan_data)
+alg <- sticky(grid_thinning_strategy(N = 30L), model_prior = mp,
+              slab_density_at_zero = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))))
+result5 <- pdmp_sample(model, zigzag(), alg, T = 10000)
 ```
 
 ```{r}
@@ -384,18 +357,10 @@ model_path_lr <- path(stan_model_dir, "logistic_regression.stan")
 
 sd_prior  <- 10
 stan_data <- list(N = n, D = d, X = X, y = y, sd_prior = sd_prior)
-data_path <- tempfile(fileext = ".json")
-write_stan_json(stan_data, data_path)
-
-result_lr <- pdmp_sample_from_stanmodel(
-  model_path_lr, data_path,
-  flow = "ZigZag", T = 20000,
-  algorithm = "GridThinningStrategy",
-  sticky = TRUE,
-  can_stick = c(FALSE, rep(TRUE, d)),
-  model_prior = bernoulli(0.5),
-  parameter_prior = dnorm(rep(0, d + 1), 0, sd_prior)
-)
+model <- pdmp_model(model_path_lr, stan_data)
+kappa <- c(Inf, rep(dnorm(0, 0, sd_prior), d))
+alg <- sticky(grid_thinning_strategy(N = 30L), kappa)
+result_lr <- pdmp_sample(model, zigzag(), alg, T = 20000)
 ```
 
 ```{r}
@@ -453,19 +418,9 @@ analytic_results <- BayesFactor::ttestBF(x = x1, y = x2, rscale = rscale)
 
 model_path_tt <- path(stan_model_dir, "ttest.stan")
 stan_data <- list(nx = nx, ny = ny, x = x1, y = x2, rscale = rscale)
-data_path <- tempfile(fileext = ".json")
-write_stan_json(stan_data, data_path)
-
-result_ttest <- pdmp_sample_from_stanmodel(
-  model_path_tt, data_path,
-  flow = "ZigZag", T = 100000,
-  algorithm = "GridThinningStrategy",
-  grid_n = 30,
-  sticky = TRUE,
-  can_stick = c(FALSE, TRUE, FALSE),
-  model_prior = bernoulli(0.5),
-  parameter_prior = rep(dcauchy(0, 0, rscale), 3)
-)
+model <- pdmp_model(model_path_tt, stan_data)
+alg <- sticky(grid_thinning_strategy(N = 30L), c(Inf, dcauchy(0, 0, rscale), Inf))
+result_ttest <- pdmp_sample(model, zigzag(), alg, T = 100000)
 ```
 
 ```{r}
@@ -491,8 +446,7 @@ This pointer only remains valid as long as the Julia process lives, so naively c
 on a bare result and later `readRDS()` leaves that pointer dangling and every subsequent estimator
 call fails.
 
-By default, both sampling functions (`pdmp_sample` and `pdmp_sample_from_stanmodel`)
-immediately copy the chain skeleton, i.e., the event times, positions, and
+By default, `pdmp_sample()` immediately copies the chain skeleton, i.e., the event times, positions, and
 velocities, from Julia to R. This costs a little bit of extra time and memory but does mean that `saveRDS()` / `readRDS()` work
 out of the box
 
@@ -502,7 +456,7 @@ that you will never save, or when memory constrained in a large model, pass `mat
 ```{r}
 #| label: no-materialize
 #| eval: false
-result <- pdmp_sample(neg_grad, d = d, materialize = FALSE)
+result <- pdmp_sample(pdmp_model(d, neg_grad), materialize = FALSE)
 # result$chains is a live Julia reference; calling saveRDS on this will not work
 ```
 

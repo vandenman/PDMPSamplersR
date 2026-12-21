@@ -35,9 +35,9 @@
 #' the identity, which approximates the posterior precision and so predicts
 #' the control-variate error better (it requires global HCV anchors).
 #'
-#' Pass the result as `subsampling_position_anchor_bank_spec` to
-#' [pdmp_sample_from_stanmodel()], with `subsampling_anchor_selection_policy =
-#' "position"`, `t_warmup = 0` and a frozen flow.
+#' Pass the result as `position_anchor_bank_spec` to [stan_subsampling()],
+#' with `anchor_selection_policy = "position"`, `use_anchor_bank = TRUE`,
+#' `t_warmup = 0` when sampling, and a frozen flow.
 #'
 #' @param standata The Stan data of the subsampled fit.
 #' @param subsampling The [stan_subsampling()] object of the subsampled fit.

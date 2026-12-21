@@ -4,46 +4,64 @@
 #' Specify a PDMP target
 #'
 #' @md
-#' @param d Number of unconstrained coordinates.
+#' @param x Number of unconstrained coordinates, or path to Stan source or a
+#'   compiled Stan model.
 #' @param neg_gradient Function returning the negative gradient of the log density.
 #' @param hessian Optional function returning its Hessian.
 #' @return An R model specification, usable with [pdmp_sample()].
+#' @details A numeric dimension dispatches to a model defined by R functions;
+#'   a character path dispatches to a Stan model.
 #' @export
-pdmp_model <- function(d, neg_gradient, hessian = NULL) {
-  d <- cast_integer(d, n = 1)
+pdmp_model <- function(x, ...) {
+  UseMethod("pdmp_model")
+}
+
+#' @export
+pdmp_model.default <- function(x, ...) {
+  cli::cli_abort("Supply a numeric model dimension or a character path to a Stan model.")
+}
+
+#' @rdname pdmp_model
+#' @export
+pdmp_model.numeric <- function(x, neg_gradient, hessian = NULL, ...) {
+  rlang::check_dots_empty()
+  d <- cast_integer(x, n = 1)
   validate_type(d, type = "integer", n = 1, positive = TRUE)
   if (!is.function(neg_gradient)) cli::cli_abort("{.arg neg_gradient} must be a function.")
   if (!is.null(hessian) && !is.function(hessian)) cli::cli_abort("{.arg hessian} must be a function or NULL.")
   structure(list(d = d, neg_gradient = neg_gradient, hessian = hessian), class = "pdmp_model")
 }
 
-#' @param path_to_stanmodel Path to Stan source or a compiled model.
 #' @param standata Stan data list or JSON path.
 #' @param subsampling Optional specification from [stan_subsampling()].
 #' @param compile_options Settings from [stan_compile_options()].
-#' @param ... Additional named `subsampling_*` settings supported by
-#'   [pdmp_sample_from_stanmodel()].
+#' @param ... Arguments forwarded to the model-specific method, including
+#'   the negative gradient and Hessian, or the Stan data and subsampling specification.
+#' @md
 #' @rdname pdmp_model
 #' @export
-stan_pdmp_model <- function(path_to_stanmodel, standata, subsampling = NULL,
-                            ..., compile_options = stan_compile_options()) {
+pdmp_model.character <- function(x, standata, subsampling = NULL,
+                                compile_options = stan_compile_options(), ...) {
+  rlang::check_dots_empty()
+  path_to_stanmodel <- x
   validate_type(path_to_stanmodel, "character", n = 1)
+  if (!file.exists(path_to_stanmodel)) cli::cli_abort("Stan model file not found: {.file {path_to_stanmodel}}.")
+  if (!grepl("\\.(stan|so|dll|dylib)$", path_to_stanmodel))
+    cli::cli_abort("{.arg path_to_stanmodel} must point to Stan source or a compiled Stan library.")
   path_to_stanmodel <- normalizePath(path_to_stanmodel, mustWork = TRUE)
   if (is.character(standata)) {
     validate_type(standata, "character", n = 1)
+    if (!file.exists(standata)) cli::cli_abort("Stan data file not found: {.file {standata}}.")
+    if (!grepl("\\.json$", standata)) cli::cli_abort("{.arg standata} must be a JSON data file.")
     standata <- normalizePath(standata, mustWork = TRUE)
   } else if (!is.list(standata)) {
     cli::cli_abort("{.arg standata} must be a data list or JSON path.")
   }
   if (!is.null(subsampling) && !inherits(subsampling, "stan_subsampling"))
     cli::cli_abort("{.arg subsampling} must come from {.fn stan_subsampling}.")
-  extras <- list(...)
-  allowed <- grep("^subsampling_", names(formals(pdmp_sample_from_stanmodel)), value = TRUE)
-  if (length(extras) && (is.null(names(extras)) || anyDuplicated(names(extras)) || !all(names(extras) %in% allowed)))
-    cli::cli_abort("Additional Stan model arguments must be named subsampling settings.")
-  structure(c(list(path_to_stanmodel = path_to_stanmodel, standata = standata,
-                   subsampling = subsampling, compile_options = .validate_compile_options(compile_options)),
-              extras), class = "stan_pdmp_model")
+  structure(list(path_to_stanmodel = path_to_stanmodel, standata = standata,
+                 subsampling = subsampling, compile_options = .validate_compile_options(compile_options)),
+            class = "stan_pdmp_model")
 }
 
 .new_pdmp_flow <- function(type, d, mean, cov, refresh_rate = NULL, scheme = NULL) {
@@ -296,9 +314,6 @@ brms_subsampling <- function(size, n_anchor_updates = 0L, use_hcv = FALSE,
     }
     if (!is.null(flow$refresh_rate)) control$object_refresh_rate <- flow$refresh_rate
     if (!is.null(flow$scheme)) {
-      if (!identical(control$adaptive_boomerang_refresh_rate, 0.1) &&
-          !isTRUE(all.equal(control$adaptive_boomerang_refresh_rate, flow$refresh_rate)))
-        cli::cli_abort("Conflicting refresh rate in adaptive flow and sampler control.")
       control$object_adaptive_scheme <- flow$scheme
       out$adaptive_scheme <- flow$scheme
     }
@@ -321,8 +336,6 @@ brms_subsampling <- function(size, n_anchor_updates = 0L, use_hcv = FALSE,
     if (!is.null(algorithm$curvature_backend)) out$curvature_backend <- algorithm$curvature_backend
     for (field in c("grid_n_min", "grid_bound_violation")) {
       if (!is.null(algorithm[[field]])) {
-        if (!is.null(control[[field]]) && !identical(control[[field]], algorithm[[field]]))
-          cli::cli_abort("Conflicting {.arg {field}} in algorithm and sampler control.")
         control[[field]] <- algorithm[[field]]
       }
     }
@@ -333,70 +346,103 @@ brms_subsampling <- function(size, n_anchor_updates = 0L, use_hcv = FALSE,
 
 #' Sample a PDMP model
 #'
-#' Compose a model, deterministic dynamics and event-time strategy, then run
-#' the resulting sampler. Model and sampler specifications are reusable R
-#' objects; each call constructs fresh Julia sampling state.
+#' Compose a model, deterministic dynamics and event-time strategy. Model and
+#' sampler specifications are reusable R objects; each call constructs fresh
+#' Julia sampling state.
 #'
-#' @param f A model from [pdmp_model()] or [stan_pdmp_model()]. A negative
-#'   gradient function is accepted by the [legacy interface][pdmp_sample_legacy].
+#' @param model A model from [pdmp_model()].
 #' @param flow Dynamics from [zigzag()] or another flow constructor.
 #' @param algorithm Event-time strategy from [grid_thinning_strategy()],
-#'   [thinning_strategy()] or [sticky()].
-#' @param T Length of the main run in continuous-time units.
+#'   [thinning_strategy()] or a sticky strategy.
+#' @param T Length of the retained run in continuous-time units.
 #' @param t0 Starting time.
-#' @param t_warmup Length of the warmup interval before the main run.
-#' @param x0 Optional initial parameter vector.
+#' @param t_warmup Warmup duration before the retained run.
+#' @param x0 Optional initial position vector.
 #' @param theta0 Optional initial velocity vector.
 #' @param seed Optional random seed.
 #' @param n_chains Number of chains.
 #' @param threaded Whether to run chains in parallel.
 #' @param show_progress Whether to show progress.
+#' @param materialize Extract the chain skeleton into R immediately, allowing
+#'   serialization. Set to `FALSE` to retain the live Julia reference.
+#' @param trace_storage Store the path in memory (`"dense"`) or on disk (`"streaming"`).
+#' @param streaming_trace_directory Directory for streamed traces.
+#' @param streaming_trace_buffer_events Number of events buffered before writing.
+#' @param online_summaries Optional [online_summary_options()] for streamed traces.
+#' @param support_boundary Controls from [support_boundary_control()].
 #' @param control Additional call-local [sampler_control()] settings.
+#' @param free0,stored_velocity0 Optional initial sticky state for a Stan model.
+#'   Supply both the free-coordinate mask and the stored velocities.
+#' @param ... Run settings forwarded to the relevant model method.
 #' @return A `pdmp_result` with continuous-time summaries and discretization.
-#' @seealso [pdmp_sample_legacy], [brm_pdmp()]
+#' @seealso [brm_pdmp()]
 #' @examplesIf FALSE
 #' model <- pdmp_model(2, function(x) x, function(x) diag(2))
 #' alg <- sticky(grid_thinning_strategy(), c(0.5, Inf))
 #' result <- pdmp_sample(model, zigzag(), alg, T = 100, seed = 42)
 #' inclusion_probs(result)
 #' @md
-#' @rdname pdmp_sample
-#' @param model Optional named alias for the first argument when it is a model
-#'   specification from [pdmp_model()] or [stan_pdmp_model()].
-#' @param ... Additional run settings forwarded to the relevant sampler.
 #' @export
-pdmp_sample <- function(f, ..., model) {
-  if (!missing(model)) {
-    if (!missing(f)) cli::cli_abort("Supply either {.arg f} or {.arg model}.")
-    return(pdmp_sample(model, ...))
-  }
+pdmp_sample <- function(model, ...) {
   UseMethod("pdmp_sample")
 }
 
-#' @rdname pdmp_sample
 #' @export
-pdmp_sample.pdmp_model <- function(f, flow = zigzag(), algorithm = grid_thinning_strategy(),
-                                  T = 50000, t0 = 0, t_warmup = 0, x0 = NULL, theta0 = NULL,
-                                  seed = NULL, n_chains = 1L, threaded = FALSE,
-                                  show_progress = TRUE, control = sampler_control(), ...) {
-  pdmp_sample.default(f$neg_gradient, d = f$d, hessian = f$hessian,
-                      flow = flow, algorithm = algorithm, T = T, t0 = t0,
-                      t_warmup = t_warmup, x0 = x0, theta0 = theta0,
-                      seed = seed, n_chains = n_chains, threaded = threaded,
-                      show_progress = show_progress, control = control, ...)
+pdmp_sample.default <- function(model, ...) {
+  cli::cli_abort("{.arg model} must be a model from {.fn pdmp_model}.")
+}
+
+.require_sampler_specs <- function(flow, algorithm) {
+  if (!inherits(flow, "pdmp_flow")) cli::cli_abort("{.arg flow} must come from a flow constructor such as {.fn zigzag}.")
+  if (!inherits(algorithm, "pdmp_algorithm")) cli::cli_abort("{.arg algorithm} must come from an algorithm constructor such as {.fn grid_thinning_strategy}.")
 }
 
 #' @rdname pdmp_sample
 #' @export
-pdmp_sample.stan_pdmp_model <- function(f, flow = zigzag(), algorithm = grid_thinning_strategy(),
+pdmp_sample.pdmp_model <- function(model, flow = zigzag(), algorithm = grid_thinning_strategy(),
+                                  T = 50000, t0 = 0, t_warmup = 0, x0 = NULL, theta0 = NULL,
+                                  seed = NULL, n_chains = 1L, threaded = FALSE, show_progress = TRUE,
+                                  materialize = TRUE, trace_storage = c("dense", "streaming"),
+                                  streaming_trace_directory = NULL, streaming_trace_buffer_events = 4096L,
+                                  online_summaries = NULL, support_boundary = support_boundary_control(),
+                                  control = sampler_control(), ...) {
+  rlang::check_dots_empty()
+  .require_sampler_specs(flow, algorithm)
+  .pdmp_sample_manual(model$neg_gradient, d = model$d, hessian = model$hessian,
+                      flow = flow, algorithm = algorithm, T = T, t0 = t0,
+                      t_warmup = t_warmup, x0 = x0, theta0 = theta0,
+                      seed = seed, n_chains = n_chains, threaded = threaded,
+                      show_progress = show_progress, materialize = materialize,
+                      trace_storage = match.arg(trace_storage),
+                      streaming_trace_directory = streaming_trace_directory,
+                      streaming_trace_buffer_events = streaming_trace_buffer_events,
+                      online_summaries = online_summaries, support_boundary = support_boundary,
+                      control = control)
+}
+
+#' @rdname pdmp_sample
+#' @export
+pdmp_sample.stan_pdmp_model <- function(model, flow = zigzag(), algorithm = grid_thinning_strategy(),
                                        T = 50000, t0 = 0, t_warmup = 0, x0 = NULL, theta0 = NULL,
-                                       seed = NULL, n_chains = 1L, threaded = FALSE,
-                                       show_progress = TRUE, control = sampler_control(), ...) {
+                                       seed = NULL, n_chains = 1L, threaded = FALSE, show_progress = TRUE,
+                                       materialize = TRUE, trace_storage = c("dense", "streaming"),
+                                       streaming_trace_directory = NULL, streaming_trace_buffer_events = 4096L,
+                                       online_summaries = NULL, support_boundary = support_boundary_control(),
+                                       control = sampler_control(), free0 = NULL, stored_velocity0 = NULL, ...) {
+  rlang::check_dots_empty()
+  .require_sampler_specs(flow, algorithm)
+  control <- .validate_sampler_control(control)
   run_args <- list(flow = flow, algorithm = algorithm, T = T, t0 = t0,
                    t_warmup = t_warmup, x0 = x0, theta0 = theta0,
                    seed = seed, n_chains = n_chains, threaded = threaded,
-                   show_progress = show_progress, control = control, ...)
-  duplicate <- intersect(names(run_args), names(f))
-  if (length(duplicate)) cli::cli_abort("Arguments {.arg {duplicate}} are already specified by the Stan model.")
-  do.call(pdmp_sample_from_stanmodel, c(unclass(f), run_args))
+                   show_progress = show_progress, materialize = materialize,
+                   trace_storage = match.arg(trace_storage),
+                   streaming_trace_directory = streaming_trace_directory,
+                   streaming_trace_buffer_events = streaming_trace_buffer_events,
+                   online_summaries = online_summaries, support_boundary = support_boundary,
+                   control = control, free0 = free0, stored_velocity0 = stored_velocity0,
+                   warmup_adaptation_interval = control$warmup_adaptation_interval,
+                   boomerang_variance_floor_fraction = control$boomerang_variance_floor_fraction,
+                   flow_specification = control$flow_specification)
+  do.call(.pdmp_sample_stan, c(unclass(model), run_args, model$subsampling$settings))
 }

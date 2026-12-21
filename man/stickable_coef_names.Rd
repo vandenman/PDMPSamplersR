@@ -10,8 +10,8 @@ stickable_coef_names(unc_names, supported_coef_names = NULL)
 \item{unc_names}{Character vector from `BridgeStan::param_unc_names()`.}
 
 \item{supported_coef_names}{Optional character vector of supported
-coefficient names from brms metadata. If omitted, uses legacy raw
-name matching over `unc_names`.}
+coefficient names from brms metadata. If omitted, matches the raw
+names in `unc_names`.}
 }
 \value{
 Character vector of stickable coefficient names.

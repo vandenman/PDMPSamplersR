@@ -34,7 +34,7 @@ test_that("bundled RI-CLPM exposes the complete cross-lagged Gaussian slab", {
     data$slab_mean, data$slab_cov, coef = "cross_lagged")
   for (flow in c("ZigZag", "BouncyParticle", "AdaptiveBoomerang")) {
     adaptive <- identical(flow, "AdaptiveBoomerang")
-    fit <- pdmp_sample_from_stanmodel(
+    fit <- PDMPSamplersR:::.pdmp_sample_stan(
       model, data, flow = flow, algorithm = "GridThinningStrategy",
       T = if (adaptive) 10 else 0.2,
       t_warmup = if (adaptive) 2 else 0,

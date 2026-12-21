@@ -135,19 +135,11 @@ test_that("public custom-gradient dependent slab path can run a tiny chain", {
   skip_on_cran()
   skip_if_no_pdmp_julia_backend()
 
-  result <- pdmp_sample(
-    function(x) x,
-    d = 2,
-    flow = "ZigZag",
-    algorithm = "GridThinningStrategy",
-    T = 1,
-    sticky = TRUE,
-    can_stick = c(TRUE, TRUE),
-    model_prior = bernoulli(0.5),
-    slab_prior = dense_gaussian_slab(c(0, 0), diag(2)),
-    show_progress = FALSE,
-    materialize = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(2, function(x) x), zigzag(),
+    aggregate_sticky(grid_thinning_strategy(N = 30L), bernoulli(0.5),
+      dense_gaussian_slab(c(0, 0), diag(2)),
+      can_stick = c(TRUE, TRUE)),
+    T = 1, show_progress = FALSE, materialize = FALSE)
   expect_s3_class(result, "pdmp_result")
 })
 
@@ -156,7 +148,7 @@ test_that("dependent slabs run through AdaptiveBoomerang warmup and sampling", {
   skip_if_no_pdmp_julia_backend()
 
   run_chain <- function(scheme, seed, n_chains = 1L) {
-    pdmp_sample(
+    PDMPSamplersR:::.pdmp_sample_manual(
       function(x) 2 * x,
       d = 2,
       flow = "AdaptiveBoomerang",
@@ -203,7 +195,7 @@ test_that("dependent slabs run through AdaptiveBoomerang warmup and sampling", {
 
 test_that("Stan-backed dependent slabs validate files before Julia", {
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", "missing.json",
       sticky = TRUE,
       algorithm = "GridThinningStrategy",

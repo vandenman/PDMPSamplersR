@@ -73,13 +73,12 @@ test_that("adaptive sampling treats supplied flow values as initialization", {
   d <- 2L
   initial_mean <- c(0.7, -0.4)
   initial_covariance <- diag(c(0.4, 2.5))
-  result <- pdmp_sample_from_stanmodel(model_path,
-    list(N = d, mu = c(-0.2, 0.3), sigma = diag(d)),
-    flow = "AdaptiveBoomerang", algorithm = "GridThinningStrategy",
-    T = 0.25, t_warmup = 0.2, warmup_adaptation_interval = 0,
-    flow_mean = initial_mean, flow_cov = initial_covariance,
-    flow_specification = "initial", show_progress = FALSE,
-    seed = 991L, materialize = FALSE)
+  model <- pdmp_model(model_path, list(N = d, mu = c(-0.2, 0.3), sigma = diag(d)))
+  flow <- adaptive_boomerang(d, mean = initial_mean, cov = initial_covariance)
+  result <- pdmp_sample(model, flow, grid_thinning_strategy(N = 30L),
+    T = 0.25, t_warmup = 0.2,
+    control = sampler_control(warmup_adaptation_interval = 0, flow_specification = "initial"),
+    show_progress = FALSE, seed = 991L, materialize = FALSE)
   provenance <- attr(result, "flow_provenance")
   expect_identical(provenance$specification_role, "initial")
   expect_true(provenance$preflight_agreement)

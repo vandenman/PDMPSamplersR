@@ -35,7 +35,8 @@ compare_posteriors <- function(fit_pdmp, fit_reference,
 test_that("brm_pdmp rejects sample_prior != 'no'", {
   skip_if_no_slow_tests()
   expect_error(
-    brm_pdmp(y ~ x, data = data.frame(y = 1:3, x = 1:3), sample_prior = "yes"),
+    brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L),
+      data = data.frame(y = 1:3, x = 1:3), sample_prior = "yes"),
     "sample_prior"
   )
 })
@@ -49,9 +50,8 @@ test_that("brm_pdmp: gaussian y ~ x", {
   y <- 2 + 0.5 * x + rnorm(n, sd = 0.5)
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = gaussian(),
-                  flow = "ZigZag", algorithm = "GridThinningStrategy",
-                  T = 5000, show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+    family = gaussian(), T = 5000, show_progress = FALSE)
 
   expect_s3_class(fit, "brmsfit")
 
@@ -88,9 +88,8 @@ test_that("brm_pdmp: logistic regression", {
   y <- rbinom(n, 1, prob)
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = brms::bernoulli(),
-                  flow = "ZigZag", algorithm = "GridThinningStrategy",
-                  T = 5000, show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+    family = brms::bernoulli(), T = 5000, show_progress = FALSE)
 
   expect_s3_class(fit, "brmsfit")
 
@@ -118,9 +117,8 @@ test_that("brm_pdmp: Poisson regression", {
   y <- rpois(n, exp(0.5 + 0.3 * x))
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = poisson(),
-                  flow = "BouncyParticle", algorithm = "GridThinningStrategy",
-                  T = 5000, show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x, flow = bouncy_particle(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+    family = poisson(), T = 5000, show_progress = FALSE)
 
   expect_s3_class(fit, "brmsfit")
 
@@ -152,14 +150,11 @@ test_that("brm_pdmp: Poisson regression in epileptic patients", {
     silent = 2, refresh = 0
   )
 
-  fit <- brm_pdmp(
-    count ~ zBase * Trt + (1|patient),
-    data = epilepsy, family = poisson(),
+  fit <- brm_pdmp(count ~ zBase * Trt + (1|patient), flow = adaptive_boomerang(),
+    algorithm = grid_thinning_strategy(N = 30L), data = epilepsy, family = poisson(),
     prior = brms::prior(normal(0, 10), class = b) +
             brms::prior(cauchy(0, 2), class = sd),
-    flow = "AdaptiveBoomerang", algorithm = "GridThinningStrategy",
-    T = 5000, show_progress = TRUE
-  )
+    T = 5000, show_progress = TRUE)
 
   compare_posteriors(fit, fit_reference,
                      tols = c("Estimate" = .1, "Est.Error" = .2,
@@ -175,10 +170,8 @@ test_that("brm_pdmp: multi-chain gaussian with Rhat", {
   y <- 2 + 0.5 * x + rnorm(n, sd = 0.5)
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = gaussian(),
-                  flow = "ZigZag", algorithm = "GridThinningStrategy",
-                  T = 5000, show_progress = FALSE,
-                  n_chains = 2L)
+  fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+    family = gaussian(), T = 5000, show_progress = FALSE, n_chains = 2L)
 
   expect_s3_class(fit, "brmsfit")
 
@@ -204,10 +197,8 @@ test_that("brm_pdmp: compute_lp populates lp__", {
   y <- 2 + 0.5 * x + rnorm(n, sd = 0.5)
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = gaussian(),
-                  flow = "AdaptiveBoomerang", algorithm = "GridThinningStrategy",
-                  T = 5000, show_progress = FALSE,
-                  compute_lp = TRUE)
+  fit <- brm_pdmp(y ~ x, flow = adaptive_boomerang(), algorithm = grid_thinning_strategy(N = 30L),
+    data = df, family = gaussian(), T = 5000, show_progress = FALSE, compute_lp = TRUE)
 
   expect_s3_class(fit, "brmsfit")
   lp <- posterior::as_draws_df(fit)$lp__
@@ -224,9 +215,8 @@ test_that("brm_pdmp: pp_check and loo work", {
   y <- 2 + 0.5 * x + rnorm(n, sd = 0.5)
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = gaussian(),
-                  flow = "PreconditionedZigZag", algorithm = "GridThinningStrategy",
-                  T = 5000, show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x, flow = preconditioned_zigzag(), algorithm = grid_thinning_strategy(N = 30L),
+    data = df, family = gaussian(), T = 5000, show_progress = FALSE)
 
   pp <- brms::pp_check(fit, ndraws = 50)
   expect_s3_class(pp, "gg")
@@ -243,8 +233,9 @@ test_that("brm_pdmp: pp_check and loo work", {
 test_that("brm_pdmp rejects subsample_size >= nrow(data)", {
   skip_if_no_slow_tests()
   expect_error(
-    brm_pdmp(y ~ x, data = data.frame(y = 1:10, x = 1:10),
-             subsample_size = 10L, T = 100, show_progress = FALSE),
+    brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L),
+      data = data.frame(y = 1:10, x = 1:10), T = 100, show_progress = FALSE,
+      subsampling = brms_subsampling(10L)),
     "subsample_size"
   )
 })
@@ -259,11 +250,9 @@ test_that("brm_pdmp subsampled: gaussian y ~ x", {
   df <- data.frame(y = y, x = x)
 
   fit <- tryCatch(
-    brm_pdmp(y ~ x, data = df, family = gaussian(),
-             flow = "ZigZag", algorithm = "GridThinningStrategy",
-             T = 5000, t_warmup = 1000,
-             subsample_size = 20L,
-             show_progress = FALSE),
+    brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+      family = gaussian(), T = 5000, t_warmup = 1000, show_progress = FALSE,
+      subsampling = brms_subsampling(20L)),
     error = function(e) {
       if (grepl("Scale vector is inf", conditionMessage(e)))
         testthat::skip("sigma=inf during PDMP initialization (stochastic)")
@@ -289,11 +278,9 @@ test_that("brm_pdmp subsampled: bernoulli y ~ x (with summary and pp_check)", {
   y <- rbinom(n, 1, prob)
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = brms::bernoulli(),
-                  flow = "ZigZag", algorithm = "GridThinningStrategy",
-                  T = 5000, t_warmup = 1000,
-                  subsample_size = 30L,
-                  show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+    family = brms::bernoulli(), T = 5000, t_warmup = 1000, show_progress = FALSE,
+    subsampling = brms_subsampling(30L))
 
   expect_s3_class(fit, "brmsfit")
 
@@ -316,11 +303,9 @@ test_that("brm_pdmp subsampled: poisson y ~ x", {
   y <- rpois(n, exp(0.5 + 0.3 * x))
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = poisson(),
-                  flow = "ZigZag", algorithm = "GridThinningStrategy",
-                  T = 5000, t_warmup = 1000,
-                  subsample_size = 30L,
-                  show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+    family = poisson(), T = 5000, t_warmup = 1000, show_progress = FALSE,
+    subsampling = brms_subsampling(30L))
 
   expect_s3_class(fit, "brmsfit")
 
@@ -340,12 +325,9 @@ test_that("brm_pdmp subsampled: multi-chain Rhat", {
   y <- rbinom(n, 1, prob)
   df <- data.frame(y = y, x = x)
 
-  fit <- brm_pdmp(y ~ x, data = df, family = brms::bernoulli(),
-                  flow = "ZigZag", algorithm = "GridThinningStrategy",
-                  T = 5000, t_warmup = 1000,
-                  subsample_size = 30L,
-                  n_chains = 2L,
-                  show_progress = FALSE)
+  fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = df,
+    family = brms::bernoulli(), T = 5000, t_warmup = 1000, n_chains = 2L, show_progress = FALSE,
+    subsampling = brms_subsampling(30L))
 
   expect_s3_class(fit, "brmsfit")
 
@@ -364,9 +346,9 @@ test_that("brms full-data and subsampled runs package their results", {
   data <- data.frame(x = seq(-1, 1, length.out = 20),
                      y = rep(c(0L, 1L), 10))
   for (subset in list(NULL, 5L)) {
-    fit <- brm_pdmp(y ~ x, data = data, family = brms::bernoulli(),
-      flow = "ZigZag", T = 2, t_warmup = 0.4, seed = 44L,
-      subsample_size = subset, show_progress = FALSE)
+    fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = data,
+      family = brms::bernoulli(), T = 2, t_warmup = 0.4, seed = 44L, show_progress = FALSE,
+      subsampling = brms_subsampling(subset))
     expect_s3_class(fit, "brmsfit")
     expect_identical(attr(fit, "subsampling"), !is.null(subset))
     expect_true(is.list(attr(fit, "pdmp_stats")))

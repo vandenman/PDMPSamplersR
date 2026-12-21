@@ -2,7 +2,7 @@ test_that("an enabled subsampling bank requires anchor updates", {
   skip_if_not_installed("brms")
   data <- data.frame(y = c(0L, 1L), x = c(-1, 1))
   expect_error(
-    PDMPSamplersR::brm_pdmp(
+    PDMPSamplersR:::.brm_pdmp(
       y ~ x, data, family = brms::bernoulli(), subsample_size = 1L,
       use_anchor_bank = TRUE, n_anchor_updates = 0L,
       T = 1, t_warmup = 0.2, show_progress = FALSE
@@ -16,14 +16,14 @@ test_that("subsampling integer controls are validated before coercion", {
   data <- data.frame(y = c(0L, 1L), x = c(-1, 1))
   for (value in list(0, -1, 0.5, NA_real_, c(1, 2))) {
     expect_error(
-      brm_pdmp(y ~ x, data, family = brms::bernoulli(),
+      PDMPSamplersR:::.brm_pdmp(y ~ x, data, family = brms::bernoulli(),
                subsample_size = value, T = 1, show_progress = FALSE),
       "subsample_size.*positive integerish scalar"
     )
   }
   for (value in list(0, -1, 1.5, NA_real_, c(1, 2))) {
     expect_error(
-      brm_pdmp(y ~ x, data, family = brms::bernoulli(),
+      PDMPSamplersR:::.brm_pdmp(y ~ x, data, family = brms::bernoulli(),
                subsample_size = 1L, bank_capacity = value,
                T = 1, show_progress = FALSE),
       "bank_capacity.*positive integer"
@@ -31,7 +31,7 @@ test_that("subsampling integer controls are validated before coercion", {
   }
   for (value in list(-1, 1.5, NA_real_, c(0, 1))) {
     expect_error(
-      brm_pdmp(y ~ x, data, family = brms::bernoulli(),
+      PDMPSamplersR:::.brm_pdmp(y ~ x, data, family = brms::bernoulli(),
                subsample_size = 1L, n_anchor_updates = value,
                T = 1, show_progress = FALSE),
       "n_anchor_updates.*non-negative integer"
@@ -49,7 +49,7 @@ test_that("analytic subsampling HCV rejects uncertified variants", {
   )
   data <- data.frame(y = c(0L, 1L), count = c(1L, 2L), x = c(-1, 1))
   expect_error(
-    PDMPSamplersR::brm_pdmp(
+    PDMPSamplersR:::.brm_pdmp(
       count ~ x, data, family = brms::brmsfamily("poisson", "log"),
       subsample_size = 1L,
       use_hcv = TRUE, T = 1, t_warmup = 0.2, show_progress = FALSE
@@ -437,7 +437,7 @@ test_that("weighted Bernoulli models use subsampling acceleration", {
     x = c(-1, -0.5, 0, 0.5, 1, 1.5),
     w = c(1, 2, 1, 0.5, 1.5, 1)
   )
-  fit <- PDMPSamplersR::brm_pdmp(
+  fit <- PDMPSamplersR:::.brm_pdmp(
     y | weights(w) ~ x, data = data, family = brms::bernoulli(),
     flow = "BouncyParticle", T = 1, t_warmup = 0,
     subsample_size = 2L, show_progress = FALSE, seed = 914
@@ -458,7 +458,7 @@ test_that("all brms GridThinning dynamics use the subsampling provider", {
   )
   for (flow in flows) {
     for (analytic_hcv in c(FALSE, TRUE)) {
-      fit <- PDMPSamplersR::brm_pdmp(
+      fit <- PDMPSamplersR:::.brm_pdmp(
         y ~ x, data, family = brms::bernoulli(), flow = flow,
         T = 0.2, t_warmup = 0.04, subsample_size = 5L,
         n_anchor_updates = 1L, use_anchor_bank = TRUE, bank_capacity = 2L,
@@ -485,7 +485,7 @@ test_that("all brms GridThinning dynamics use the subsampling provider", {
   sticky_initial <- c(0.05, -0.05, 0.05, -0.05, 0)
   for (flow_index in seq_along(sticky_flows)) {
     flow <- sticky_flows[[flow_index]]
-    fit <- PDMPSamplersR::brm_pdmp(
+    fit <- PDMPSamplersR:::.brm_pdmp(
       sticky_formula, sticky_data, family = brms::bernoulli(), flow = flow,
       prior = brms::prior(normal(0, 2), class = b),
       T = 30, t_warmup = 6, subsample_size = 5L,
@@ -498,7 +498,7 @@ test_that("all brms GridThinning dynamics use the subsampling provider", {
     expect_true(attr(fit, "pdmp_stats")$sticky_freezes >= 1, info = flow)
     expect_true(attr(fit, "pdmp_stats")$sticky_unfreezes >= 1, info = flow)
   }
-  lowrank_fit <- PDMPSamplersR::brm_pdmp(
+  lowrank_fit <- PDMPSamplersR:::.brm_pdmp(
     sticky_formula, sticky_data, family = brms::bernoulli(),
     flow = "AdaptiveBoomerang", flow_mean = sticky_initial,
     prior = brms::prior(normal(0, 2), class = b),
@@ -526,7 +526,7 @@ test_that("all brms ThinningStrategy dynamics use the subsampling provider", {
     "Boomerang", "AdaptiveBoomerang"
   )
   for (flow in flows) {
-    fit <- PDMPSamplersR::brm_pdmp(
+    fit <- PDMPSamplersR:::.brm_pdmp(
       y ~ x, data, family = brms::bernoulli(), flow = flow,
       algorithm = "ThinningStrategy", c0 = 100,
       T = 0.2, t_warmup = 0.04, subsample_size = 5L,
@@ -540,7 +540,7 @@ test_that("all brms ThinningStrategy dynamics use the subsampling provider", {
   }
 
   poisson_data <- data.frame(y = rep(0:2, 10), x = seq(-1, 1, length.out = 30))
-  fallback <- PDMPSamplersR::brm_pdmp(
+  fallback <- PDMPSamplersR:::.brm_pdmp(
     y ~ x, poisson_data, family = brms::brmsfamily("poisson", "log"),
     flow = "BouncyParticle", algorithm = "ThinningStrategy", c0 = 100,
     T = 0.1, t_warmup = 0, subsample_size = 5L,
@@ -550,7 +550,7 @@ test_that("all brms ThinningStrategy dynamics use the subsampling provider", {
 
   gaussian_data <- transform(data, y = seq(-1, 1, length.out = nrow(data)),
                              se = rep(0.7, nrow(data)))
-  fixed_gaussian <- PDMPSamplersR::brm_pdmp(
+  fixed_gaussian <- PDMPSamplersR:::.brm_pdmp(
     y | se(se, sigma = FALSE) ~ x, gaussian_data,
     family = brms::brmsfamily("gaussian", "identity"),
     flow = "BouncyParticle", algorithm = "ThinningStrategy", c0 = 100,
@@ -559,7 +559,7 @@ test_that("all brms ThinningStrategy dynamics use the subsampling provider", {
   )
   expect_true(isTRUE(attr(fixed_gaussian, "subsampling")))
 
-  distributional_gaussian <- PDMPSamplersR::brm_pdmp(
+  distributional_gaussian <- PDMPSamplersR:::.brm_pdmp(
     y ~ x, gaussian_data,
     family = brms::brmsfamily("gaussian", "identity"),
     flow = "BouncyParticle", algorithm = "ThinningStrategy", c0 = 100,
@@ -577,7 +577,7 @@ test_that("subsampling anchor banks prepare during warmup and isolate chains", {
   set.seed(803)
   data <- data.frame(x = rnorm(100))
   data$y <- rbinom(100, 1, plogis(0.4 + 0.8 * data$x))
-  fit <- PDMPSamplersR::brm_pdmp(
+  fit <- PDMPSamplersR:::.brm_pdmp(
     y ~ x, data, family = brms::bernoulli(), flow = "BouncyParticle",
     T = 4, t_warmup = 2, subsample_size = 10L,
     n_anchor_updates = 2L, use_anchor_bank = TRUE, bank_capacity = 3L,
@@ -607,7 +607,7 @@ test_that("single subsampling anchor updates without enabling a bank", {
               "Slow subsampling single-anchor tests are disabled")
   skip_if_no_brms_setup()
   data <- data.frame(y = rep(c(0L, 1L), 50), x = seq(-2, 2, length.out = 100))
-  fit <- PDMPSamplersR::brm_pdmp(
+  fit <- PDMPSamplersR:::.brm_pdmp(
     y ~ x, data, family = brms::bernoulli(), flow = "ZigZag",
     T = 4, t_warmup = 2, subsample_size = 10L,
     n_anchor_updates = 2L, use_anchor_bank = FALSE,
@@ -628,7 +628,7 @@ test_that("sticky subsampling sampling supports anchor banks", {
               "Slow sticky subsampling anchor-bank tests are disabled")
   skip_if_no_brms_setup()
   data <- data.frame(y = rep(c(0L, 1L), 50), x = seq(-2, 2, length.out = 100))
-  fit <- PDMPSamplersR::brm_pdmp(
+  fit <- PDMPSamplersR:::.brm_pdmp(
     y ~ x, data, family = brms::bernoulli(), flow = "BouncyParticle",
     prior = brms::prior(normal(0, 2), class = b),
     T = 4, t_warmup = 2, subsample_size = 10L,
@@ -667,11 +667,11 @@ test_that("subsampling and full brms posterior moments agree", {
   )
 
   for (flow in c("BouncyParticle", "ZigZag")) {
-    full <- PDMPSamplersR::brm_pdmp(
+    full <- PDMPSamplersR:::.brm_pdmp(
       formula, data = data, family = brms::bernoulli(), flow = flow,
       T = 2500, t_warmup = 500, show_progress = FALSE, seed = 83
     )
-    subsampling <- PDMPSamplersR::brm_pdmp(
+    subsampling <- PDMPSamplersR:::.brm_pdmp(
       formula, data = data, family = brms::bernoulli(), flow = flow,
       T = 2500, t_warmup = 500, subsample_size = 25L,
       flow_mean = subsampling_anchor,
@@ -697,7 +697,7 @@ test_that("subsampling and full brms posterior moments agree", {
 dense_sticky_subsampling_fixture <- function(flow) {
   data <- data.frame(y = rep(c(0L, 1L), 15),
                      x = seq(-1, 1, length.out = 30))
-  brm_pdmp(y ~ x, data, family = brms::bernoulli(), flow = flow,
+  PDMPSamplersR:::.brm_pdmp(y ~ x, data, family = brms::bernoulli(), flow = flow,
            prior = brms::prior(normal(0, 2), class = b),
            T = 1, t_warmup = 0.2, subsample_size = 5L,
            sticky = TRUE, model_prior = bernoulli(0.5),
@@ -731,7 +731,7 @@ test_that("linear ThinningStrategy rejects damped HCV scales", {
   skip_if_no_brms_setup()
   data <- data.frame(y = rep(c(0L, 1L), 15),
                      x = seq(-1, 1, length.out = 30))
-  expect_error(brm_pdmp(y ~ x, data, family = brms::bernoulli(),
+  expect_error(PDMPSamplersR:::.brm_pdmp(y ~ x, data, family = brms::bernoulli(),
                        flow = "BouncyParticle", algorithm = "ThinningStrategy",
                        T = 0.2, t_warmup = 0.04, subsample_size = 5L,
                        use_hcv = TRUE, show_progress = FALSE, seed = 713),

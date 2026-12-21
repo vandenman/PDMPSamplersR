@@ -48,10 +48,10 @@ test_that("unsupported custom-Stan controls fail before model construction", {
       "..", "stan", "subsampling_gaussian_full.json"),
     subsampling = subsampling, T = 0.01, show_progress = FALSE
   )
-  expect_error(do.call(pdmp_sample_from_stanmodel,
+  expect_error(do.call(PDMPSamplersR:::.pdmp_sample_stan,
                        c(base, list(curvature_backend = "exact"))),
                "no deterministic exact HVP")
-  expect_error(do.call(pdmp_sample_from_stanmodel, c(base, list(
+  expect_error(do.call(PDMPSamplersR:::.pdmp_sample_stan, c(base, list(
     support_boundary = support_boundary_control(mode = "line_search")
   ))), "requires.*support_boundary.*error")
 })
@@ -130,45 +130,45 @@ test_that("parameter blocks resolve to ordered unconstrained coordinates", {
 
 test_that("custom-Stan anchor-bank controls validate before backend setup", {
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(), warmup_adaptation_interval = -0.1),
     "finite nonnegative"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(), warmup_adaptation_interval = Inf),
     "finite nonnegative"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(), subsampling_anchor_updates = 1L,
       t_warmup = 1),
     "require.*subsampling"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(), subsampling_use_anchor_bank = TRUE),
     "requires positive"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(), subsampling_anchor_bank_capacity = 0L),
     "positive integer"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(),
       subsampling_main_anchor_refresh_distance = 0),
     "positive or Inf"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(),
       subsampling_main_anchor_refresh_distance = 0.5),
     "requires.*anchor_bank"
   )
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", list(),
       subsampling_require_no_main_full_data = NA),
     "must be TRUE or FALSE"

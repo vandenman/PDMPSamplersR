@@ -8,26 +8,14 @@
 #' @param data A data frame containing the variables in the model.
 #' @param family A family object (e.g., `gaussian()`, `bernoulli()`).
 #' @param prior A `brmsprior` object or NULL for default priors.
-#' @param flow A dynamics specification from [zigzag()] or a legacy flow string.
+#' @param flow A dynamics specification from [zigzag()] or another flow constructor.
 #' @param algorithm An event-time strategy from [grid_thinning_strategy()] or
-#'   [sticky()], or a legacy strategy string.
-#' @param adaptive_scheme Character string for AdaptiveBoomerang covariance
-#'   adaptation: `"diagonal"`, `"fullrank"`, or `"lowrank"`.
+#'   a sticky strategy.
 #' @param T Numeric length of the main run, which starts after the warmup.
 #' @param t0 Numeric start time.
 #' @param t_warmup Numeric warmup duration, run before the main run.
 #'   Auto-set for adaptive flows. When subsampling is active and `t_warmup`
 #'   is 0, it is automatically set to 20\% of `T`.
-#' @param flow_mean Numeric vector for the flow reference mean, or NULL. For
-#'   observation subsampling this is also the fixed control-variate anchor and
-#'   initial position; supplying a posterior mode or other representative point
-#'   can materially tighten the residual envelope.
-#' @param flow_cov Numeric matrix for the flow covariance, or NULL.
-#' @param c0 Numeric thinning bound constant. With `ThinningStrategy` this
-#'   user-configured bound must dominate the deterministic subsampling component;
-#'   violations are detected and stop the sampler.
-#' @param grid_n Integer number of grid points for GridThinningStrategy.
-#' @param grid_t_max Numeric max grid interval for GridThinningStrategy.
 #' @param show_progress Logical; show sampling progress bar.
 #' @param discretize_dt Numeric time step for discretization, or NULL
 #'   for automatic (yields ~1000 samples).
@@ -40,62 +28,6 @@
 #'   for each sample (default: FALSE). Adds overhead but enables
 #'   `bridge_sampler()` and populates the `lp__` diagnostic column.
 #' @param subsampling Optional object from [brms_subsampling()] grouping observation-subsampling settings.
-#' @param subsample_size Integer number of observations per subsample,
-#'   or NULL (default) for full-data gradients. With `GridThinningStrategy`
-#'   or a representable `ThinningStrategy` envelope,
-#'   subsampling acceleration is selected automatically when affine predictor,
-#'   first-batch likelihood, and trajectory providers are all available for
-#'   the requested dynamics. Ineligible models use exact full gradients.
-#' @param n_anchor_updates Integer number of anchor updates during warmup
-#'   (default: 0). For analytic subsampling sampling, each update prepares a
-#'   coherent anchor state containing the full and deterministic anchor
-#'   gradients, cached likelihood predictors, and residual envelope.
-#' @param use_hcv Logical; enable the certified analytic damped Hessian
-#'   control variate for subsampling affine Bernoulli-logit or binomial-logit
-#'   sampling (default: FALSE). Its likelihood Hessian and Taylor-remainder
-#'   envelope are prepared with each anchor, with Cauchy damping
-#'   `d / (d + ||x - anchor||^2)` in `d` unconstrained dimensions;
-#'   finite-difference HCV is not used.
-#' @param use_anchor_bank Logical; retain prepared warmup anchors and select
-#'   the nearest one at event boundaries (default: FALSE). Selection is
-#'   chain-local and performs no full-data gradient or envelope rebuild.
-#'   Requires `n_anchor_updates > 0`; use only `n_anchor_updates` for the
-#'   lower-memory single-anchor update mode.
-#' @param bank_capacity Integer capacity of the anchor bank (default: 20).
-#'   Least-recently-used entries are replaced during warmup. Each populated
-#'   entry stores predictor and kernel caches of order `N * K` plus a complete
-#'   residual envelope of order `N * R`; memory therefore grows linearly in
-#'   the populated capacity and can be substantial for large `N` or many
-#'   growth-envelope components. Benchmark representative models before using
-#'   a large capacity. Analytic HCV additionally stores one dense `d * d`
-#'   likelihood Hessian per populated anchor.
-#' @param curvature_backend Directional curvature evaluation: `"exact"`
-#'   (default) uses Hessian-vector products; `"finite_difference"` uses shifted
-#'   gradients and has finite-difference truncation error.
-#' @param sticky Logical; enable spike-and-slab variable selection for
-#'   population-level coefficients (default: FALSE). Requires
-#'   `model_prior` to be set. Sticky transitions redraw the complete velocity
-#'   from the exact law on each active coordinate stratum; no pre-freeze
-#'   velocity is restored. This applies to every supported dynamics, including
-#'   dense-preconditioned Zig-Zag.
-#' @param can_stick Optional logical vector indicating which non-intercept
-#'   population-level coefficients are candidates for selection. Length
-#'   must match the number of supported coefficients. If omitted, all
-#'   non-intercept population-level coefficients are candidates.
-#' @param model_prior A [bernoulli()] or [betabernoulli()] object specifying
-#'   the prior on model space.
-#' @param kappa Legacy numeric vector of slab densities at zero for each
-#'   stickable coordinate (before multiplication by prior inclusion odds). If omitted,
-#'   derived automatically from the brms prior specification (only
-#'   `normal(0, s)` and `student_t(df, 0, s)` are supported for automatic
-#'   derivation).
-#' @param slab_prior Optional dependent slab prior created by
-#'   [dense_gaussian_slab()], [exchangeable_gaussian_slab()], or
-#'   [loglinear_gaussian_scale_slab()]. Mutually exclusive with `kappa`. Full-data
-#'   dependent slabs use the brms prior-only data as the base prior target;
-#'   subsampled brms dependent slabs are not yet supported. Adaptive Boomerang
-#'   is supported with `GridThinningStrategy` and requires positive warmup
-#'   (automatically set to one fifth of the sampling time when omitted).
 #' @param stanvars Optional `stanvar` object for custom Stan code.
 #' @param sample_prior Currently only `"no"` is supported.
 #' @param control Additional call-local settings from \code{\link{sampler_control}}.
@@ -137,6 +69,31 @@
 #'
 #' @export
 brm_pdmp <- function(
+    formula, data, family = gaussian(), prior = NULL,
+    flow = zigzag(), algorithm = grid_thinning_strategy(),
+    T = 50000, t0 = 0.0, t_warmup = 0.0, show_progress = TRUE,
+    discretize_dt = NULL, n_chains = 1L, threaded = FALSE, seed = NULL,
+    compute_lp = FALSE, subsampling = NULL, stanvars = NULL,
+    sample_prior = "no", save_model = NULL,
+    control = sampler_control(), compile_options = stan_compile_options(), ...) {
+  .require_sampler_specs(flow, algorithm)
+  dots <- match.call(expand.dots = FALSE)$...
+  dot_names <- names(dots)
+  if (length(dots) && (is.null(dot_names) || any(!nzchar(dot_names))))
+    cli::cli_abort("Additional brms arguments must be named.")
+  bridge_fields <- setdiff(names(formals(.brm_pdmp)), names(formals(brm_pdmp)))
+  bridge_args <- bridge_fields[stats::na.omit(pmatch(dot_names, bridge_fields, duplicates.ok = TRUE))]
+  if (length(bridge_args)) cli::cli_abort("Arguments {.arg {bridge_args}} belong in the flow, algorithm, or subsampling specifications.")
+  .brm_pdmp(formula = formula, data = data, family = family, prior = prior,
+            flow = flow, algorithm = algorithm, T = T, t0 = t0, t_warmup = t_warmup,
+            show_progress = show_progress, discretize_dt = discretize_dt,
+            n_chains = n_chains, threaded = threaded, seed = seed, compute_lp = compute_lp,
+            subsampling = subsampling, stanvars = stanvars, sample_prior = sample_prior,
+            save_model = save_model, control = control, compile_options = compile_options, ...)
+}
+
+# Internal brms bridge; the public entry point supplies sampler specifications.
+.brm_pdmp <- function(
     formula, data, family = gaussian(),
     prior = NULL,
     flow = c("ZigZag", "BouncyParticle", "Boomerang",

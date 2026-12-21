@@ -37,7 +37,6 @@ coordinate. Optionally it also records the state on a regular time grid.
 Memory and disk use therefore do not grow with the number of events.
 }
 \details{
-Pass the result as `online_summaries` to [pdmp_sample()] or
-[pdmp_sample_from_stanmodel()] together with `trace_storage = "streaming"`,
+Pass the result as `online_summaries` to [pdmp_sample()] together with `trace_storage = "streaming"`,
 and read the summaries afterwards with [read_online_summaries()].
 }

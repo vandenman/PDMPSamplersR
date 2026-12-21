@@ -5,25 +5,17 @@
 \title{Additional sampler controls}
 \usage{
 sampler_control(
-  grid_n_min = NULL,
-  grid_bound_violation = NULL,
-  adaptive_boomerang_refresh_rate = 0.1,
   warmup_stop = NULL,
   profile = FALSE,
   research_diagnostics = FALSE,
   hcv_cache = TRUE,
-  check_fast_deterministic = FALSE
+  check_fast_deterministic = FALSE,
+  warmup_adaptation_interval = NULL,
+  boomerang_variance_floor_fraction = 0,
+  flow_specification = c("auto", "initial", "frozen")
 )
 }
 \arguments{
-\item{grid_n_min}{Minimum grid size, or \code{NULL} for \code{min(grid_n, 5)}.}
-
-\item{grid_bound_violation}{Grid bound violation policy: \code{NULL} uses the
-sampler default; otherwise \code{"throw"}, \code{"shrink"}, or \code{"count"}.}
-
-\item{adaptive_boomerang_refresh_rate}{Initial refresh rate for adaptive
-Boomerang dynamics. The default is 0.1.}
-
 \item{warmup_stop}{Optional named list configuring adaptive warmup stopping:
 \code{min_time}, \code{max_time}, \code{stable_time}, \code{min_events}, and \code{check_every}.
 An empty list enables defaults (one quarter, all, and one quarter of
@@ -39,12 +31,22 @@ diagnostics. These measurements add overhead.}
 
 \item{check_fast_deterministic}{Compare the fast OMRF deterministic gradient
 with its generic evaluation. Intended for diagnostics; adds overhead.}
+
+\item{warmup_adaptation_interval}{For Stan models, nonnegative time between
+dynamics adaptation attempts during warmup; \code{NULL} uses ten equally spaced
+windows and zero attempts adaptation at every event.}
+
+\item{boomerang_variance_floor_fraction}{For Stan adaptive diagonal Boomerang,
+opt-in minimum fraction of preadaptation variance for named scale coordinates.}
+
+\item{flow_specification}{Role of an explicitly supplied Stan flow reference:
+\code{"initial"} permits adaptation, \code{"frozen"} checks that the retained flow
+matches the request, and \code{"auto"} selects the role based on warmup.}
 }
 \value{
 A sampler control list.
 }
 \description{
-Pass this object as \code{control} to \code{\link[=pdmp_sample]{pdmp_sample()}},
-\code{\link[=pdmp_sample_from_stanmodel]{pdmp_sample_from_stanmodel()}} or \code{\link[=brm_pdmp]{brm_pdmp()}}. Settings apply to that call
+Pass this object as \code{control} to \code{\link[=pdmp_sample]{pdmp_sample()}} or \code{\link[=brm_pdmp]{brm_pdmp()}}. Settings apply to that call
 only, including when a worker is reused for another model.
 }

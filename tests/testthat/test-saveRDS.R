@@ -11,7 +11,7 @@ test_that("estimator on bare save (no skeleton) gives informative error", {
 
 .run_roundtrip <- function(flow, d = 2, T = 2000) {
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = flow, T = T,
+  result <- PDMPSamplersR:::.pdmp_sample_manual(neg_grad, d = d, flow = flow, T = T,
                         show_progress = FALSE)
   list(
     original = result,
@@ -56,9 +56,8 @@ test_that("AdaptiveBoomerang round-trip preserves estimators", {
   skip_if_no_pdmp_julia_backend()
 
   neg_grad <- function(x) c(x[[1L]] / 4, x[[2L]] * 2)
-  result <- pdmp_sample(neg_grad, d = 2, flow = "AdaptiveBoomerang",
-                        algorithm = "GridThinningStrategy",
-                        T = 3000, t_warmup = 500, show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(2, neg_grad), adaptive_boomerang(), grid_thinning_strategy(N = 30L),
+    T = 3000, t_warmup = 500, show_progress = FALSE)
 
   m <- materialize(result)
   expect_equal(dim(m$skeleton[[1L]]$flow_cov), c(2L, 2L))
@@ -78,8 +77,8 @@ test_that("transformed estimators match after ZigZag round-trip", {
   skip_if_no_pdmp_julia_backend()
 
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = 2, flow = "ZigZag", T = 2000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(2, neg_grad), zigzag(), thinning_strategy(), T = 2000,
+    show_progress = FALSE)
   tr <- list(lower_transform(0), lower_transform(0))
 
   m <- materialize(result)
@@ -95,8 +94,8 @@ test_that("materialize is idempotent", {
   skip_if_no_pdmp_julia_backend()
 
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = 2, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(2, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
 
   m1 <- materialize(result)
   m2 <- materialize(m1)
@@ -114,8 +113,8 @@ test_that("ZigZag materialize produces a sparse skeleton", {
   skip_if_no_pdmp_julia_backend()
 
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = 2, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(2, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
   m <- materialize(result)
 
   expect_true(m$skeleton[[1]]$sparse)
@@ -128,8 +127,8 @@ test_that("ZigZag sparse round-trip preserves estimators and is O(N) not O(d x N
 
   neg_grad <- function(x) x
   d <- 4L
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 3000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 3000,
+    show_progress = FALSE)
 
   m <- materialize(result)
   tmp <- tempfile(fileext = ".rds")
@@ -154,8 +153,8 @@ test_that("Boomerang with non-zero centering round-trip preserves estimators", {
 
   mu <- c(2.0, -1.0)
   neg_grad <- function(x) x - mu
-  result <- pdmp_sample(neg_grad, d = 2, flow = "Boomerang", T = 2000,
-                        flow_mean = mu, show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(2, neg_grad), boomerang(mean = mu), thinning_strategy(), T = 2000,
+    show_progress = FALSE)
 
   m <- materialize(result)
   tmp <- tempfile(fileext = ".rds")
@@ -172,15 +171,12 @@ test_that("sticky Boomerang round-trip preserves segment masks and moments", {
   skip_on_cran()
   skip_if_no_pdmp_julia_backend()
 
-  result <- pdmp_sample(
-    function(x) x - c(1, -0.5), d = 2,
-    flow = "AdaptiveBoomerang", algorithm = "GridThinningStrategy",
-    flow_mean = c(1, -0.5), flow_cov = diag(c(2, 0.5)),
-    x0 = c(0, 0.4), T = 8, t_warmup = 2,
-    sticky = TRUE, can_stick = c(TRUE, TRUE),
-    model_prior = bernoulli(0.8),
-    slab_prior = dense_gaussian_slab(c(0, 0), diag(2)),
-    seed = 94012L, show_progress = FALSE, materialize = FALSE)
+  result <- pdmp_sample(pdmp_model(2, function(x) x - c(1, -0.5)),
+    adaptive_boomerang(mean = c(1, -0.5), cov = diag(c(2, 0.5))),
+    aggregate_sticky(grid_thinning_strategy(N = 30L), bernoulli(0.8),
+      dense_gaussian_slab(c(0, 0), diag(2)),
+      can_stick = c(TRUE, TRUE)),
+    x0 = c(0, 0.4), T = 8, t_warmup = 2, seed = 94012L, show_progress = FALSE, materialize = FALSE)
   expected_mean <- mean(result)
   expected_pip <- inclusion_probs(result)
 
@@ -203,14 +199,11 @@ test_that("sticky ZigZag exports a sparse skeleton and live endpoint", {
   skip_on_cran()
   skip_if_no_pdmp_julia_backend()
 
-  result <- pdmp_sample(
-    function(x) x, d = 2, flow = "ZigZag",
-    algorithm = "GridThinningStrategy",
-    x0 = c(0, 0.5), T = 20,
-    sticky = TRUE, can_stick = c(TRUE, TRUE),
-    model_prior = bernoulli(0.7),
-    slab_prior = dense_gaussian_slab(c(0, 0), diag(2)),
-    seed = 94013L, show_progress = FALSE, materialize = FALSE)
+  result <- pdmp_sample(pdmp_model(2, function(x) x), zigzag(),
+    aggregate_sticky(grid_thinning_strategy(N = 30L), bernoulli(0.7),
+      dense_gaussian_slab(c(0, 0), diag(2)),
+      can_stick = c(TRUE, TRUE)),
+    x0 = c(0, 0.5), T = 20, seed = 94013L, show_progress = FALSE, materialize = FALSE)
   saved <- materialize(result)
   sk <- saved$skeleton[[1L]]
 
@@ -228,11 +221,9 @@ test_that("typed streaming round-trip stays manifest-only and exact", {
   skip_if_no_pdmp_julia_backend()
   directory <- tempfile("typed-stream-")
   dir.create(directory)
-  result <- pdmp_sample(function(x) x, d = 3,
-    flow = "PreconditionedBPS", algorithm = "GridThinningStrategy",
-    T = 5, t_warmup = 1, seed = 94014L, show_progress = FALSE,
-    materialize = FALSE, trace_storage = "streaming",
-    streaming_trace_directory = directory,
+  result <- pdmp_sample(pdmp_model(3, function(x) x), preconditioned_bps(), grid_thinning_strategy(N = 30L),
+    T = 5, t_warmup = 1, seed = 94014L, show_progress = FALSE, materialize = FALSE,
+    trace_storage = "streaming", streaming_trace_directory = directory,
     streaming_trace_buffer_events = 2L)
   expected_mean <- mean(result)
   expected_var <- var(result)
@@ -266,9 +257,8 @@ test_that("one-dimensional models round-trip for every skeleton format", {
 
   directory <- tempfile("one-dim-stream-")
   dir.create(directory)
-  streamed <- pdmp_sample(function(x) x, d = 1, flow = "ZigZag",
-    algorithm = "GridThinningStrategy", T = 50, seed = 1L, show_progress = FALSE,
-    materialize = FALSE, trace_storage = "streaming",
+  streamed <- pdmp_sample(pdmp_model(1, function(x) x), zigzag(), grid_thinning_strategy(N = 30L), T = 50,
+    seed = 1L, show_progress = FALSE, materialize = FALSE, trace_storage = "streaming",
     streaming_trace_directory = directory)
   expected_mean <- mean(streamed)
   tmp <- tempfile(fileext = ".rds")

@@ -49,7 +49,7 @@ materialized fit before returning a small result to the parent:
   PDMPSamplersR::pdmpsamplers_setup(verbose = FALSE,
                                   project_dir = project_dir)
   fit <- PDMPSamplersR::pdmp_sample(
-    function(x) x, d = 2, T = 100, seed = seed,
+    PDMPSamplersR::pdmp_model(2, function(x) x), T = 100, seed = seed,
     materialize = TRUE, show_progress = FALSE)
   saveRDS(fit, path)
   rm(fit)

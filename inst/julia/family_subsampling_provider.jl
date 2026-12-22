@@ -29,12 +29,10 @@ mutable struct SubsamplingBridgeStanContext{F}
     anchor_kernel_values::Matrix{Float64}
     anchor_envelope::Any
     likelihood_hessian::Union{Nothing,Matrix{Float64}}
+    logit_residual::Union{Nothing,PDMPSamplers.LogitResidual}
     use_hcv::Bool
     hcv_damping::Float64
     predictor_buffer::Vector{Float64}
-    hcv_displacement::Vector{Float64}
-    hcv_product::Vector{Float64}
-    hcv_direction_product::Vector{Float64}
     full_anchor::Vector{Float64}
     prior_anchor::Vector{Float64}
     prior_x::Vector{Float64}
@@ -49,6 +47,7 @@ struct SubsamplingBridgeAnchorState
     prior_anchor::Vector{Float64}
     envelope::SeparableResidualEnvelope
     likelihood_hessian::Union{Nothing,Matrix{Float64}}
+    logit_residual::Union{Nothing,PDMPSamplers.LogitResidual}
 end
 
 mutable struct SubsamplingBridgeAnchorEntry
@@ -170,8 +169,8 @@ function _new_subsampling_bss_context(lib_path_std::String,
         predictor_designs, predictor_indices, operator_norms, d,
         offsets, response, known_se,
         observation_multipliers, N, m, copy(anchor),
-        zeros(N, K), zeros(N, K), nothing, nothing, use_hcv,
-        Float64(hcv_damping), zeros(K), zeros(d), zeros(d), zeros(d),
+        zeros(N, K), zeros(N, K), nothing, nothing, nothing, use_hcv,
+        Float64(hcv_damping), zeros(K),
         zeros(d), zeros(d), zeros(d), SubsamplingBridgeCallCounts())
     initial = _prepare_subsampling_anchor(ctx, anchor; count_preparation=false)
     _install_subsampling_anchor_state!(ctx, initial)
@@ -230,14 +229,11 @@ function _subsampling_family_envelope(ctx::SubsamplingBridgeStanContext{F},
     N, K = ctx.N, length(designs)
     weights = zeros(N)
     growth = zeros(N)
-    hcv_remainder_weights = ctx.use_hcv ? zeros(N) : nothing
     for i in 1:N
         Bnorm = ctx.predictor_operator_norms[i]
         multiplier = ctx.observation_multipliers[i]
         if F in (:bernoulli, :binomial, :independent_bernoulli)
             weights[i] = multiplier * Bnorm^2 / 4
-            ctx.use_hcv && (hcv_remainder_weights[i] =
-                multiplier * Bnorm^3 / (12sqrt(3.0)))
         elseif F in (:categorical, :multinomial)
             weights[i] = multiplier * Bnorm^2 / 2
         elseif F === :poisson
@@ -262,39 +258,37 @@ function _subsampling_family_envelope(ctx::SubsamplingBridgeStanContext{F},
             throw(ArgumentError("no subsampling family envelope for $(F) with $K predictors"))
         end
     end
-    ctx.use_hcv && return PDMPSamplers.DampedHCVResidualEnvelope(
-        weights, hcv_remainder_weights, anchor; damping=ctx.hcv_damping)
     return _subsampling_growth_envelope(weights, growth, anchor)
 end
 
-function _subsampling_likelihood_hessian(ctx::SubsamplingBridgeStanContext,
-        anchor_kernels::AbstractMatrix)
-    ctx.use_hcv || return nothing
-    hessian = zeros(ctx.d, ctx.d)
-    design = only(ctx.predictor_designs)
-    indices = only(ctx.predictor_indices)
-    @inbounds for i in 1:ctx.N
-        p = anchor_kernels[i, 1]
-        coefficient = ctx.observation_multipliers[i] * p * (1 - p)
-        for column in eachindex(indices), row in eachindex(indices)
-            hessian[indices[row], indices[column]] += coefficient *
-                design[i, row] * design[i, column]
-        end
-    end
-    return hessian
-end
-
-function _prepare_subsampling_anchor(ctx::SubsamplingBridgeStanContext,
-        anchor::AbstractVector; count_preparation::Bool=true)
+function _prepare_subsampling_anchor(ctx::SubsamplingBridgeStanContext{F},
+        anchor::AbstractVector; count_preparation::Bool=true) where {F}
     length(anchor) == ctx.d || throw(DimensionMismatch(
         "subsampling anchor has the wrong dimension"))
     requested = similar(ctx.anchor)
     copyto!(requested, anchor)
     K = length(ctx.predictor_designs)
-    predictors = zeros(ctx.N, K)
-    kernels = zeros(ctx.N, K)
-    _fill_subsampling_anchor_cache!(ctx, requested, predictors, kernels)
-    likelihood_hessian = _subsampling_likelihood_hessian(ctx, kernels)
+    logit_residual = if F in (:bernoulli, :binomial) && K == 1
+        PDMPSamplers.LogitResidual(only(ctx.predictor_designs), requested;
+            indices=only(ctx.predictor_indices), offsets=vec(ctx.offsets),
+            multipliers=ctx.observation_multipliers, use_hcv=ctx.use_hcv,
+            damping=ctx.hcv_damping)
+    else
+        nothing
+    end
+    if logit_residual === nothing
+        predictors = zeros(ctx.N, K)
+        kernels = zeros(ctx.N, K)
+        _fill_subsampling_anchor_cache!(ctx, requested, predictors, kernels)
+        envelope = _subsampling_family_envelope(ctx, requested, predictors)
+        likelihood_hessian = nothing
+    else
+        requested = logit_residual.anchor
+        predictors = reshape(logit_residual.anchor_predictors, ctx.N, 1)
+        kernels = reshape(logit_residual.anchor_kernel_values, ctx.N, 1)
+        envelope = logit_residual.envelope
+        likelihood_hessian = logit_residual.likelihood_hessian
+    end
     full_anchor = zeros(ctx.d)
     prior_anchor = zeros(ctx.d)
     lock(_BRIDGESTAN_CALL_LOCK) do
@@ -306,16 +300,15 @@ function _prepare_subsampling_anchor(ctx::SubsamplingBridgeStanContext,
         BridgeStan.log_density_gradient!(ctx.sm_prior, requested, prior_anchor)
     end
     ctx.calls.prior_gradient += 1
-    envelope = _subsampling_family_envelope(ctx, requested, predictors)
     count_preparation && (ctx.calls.anchor_preparations += 1)
     return SubsamplingBridgeAnchorState(requested, predictors, kernels,
-        full_anchor, prior_anchor, envelope, likelihood_hessian)
+        full_anchor, prior_anchor, envelope, likelihood_hessian, logit_residual)
 end
 
 function _anchor_state_from_context(ctx::SubsamplingBridgeStanContext)
     return SubsamplingBridgeAnchorState(ctx.anchor, ctx.anchor_predictors,
         ctx.anchor_kernel_values, ctx.full_anchor, ctx.prior_anchor,
-        ctx.anchor_envelope, ctx.likelihood_hessian)
+        ctx.anchor_envelope, ctx.likelihood_hessian, ctx.logit_residual)
 end
 
 function _install_subsampling_anchor_state!(ctx::SubsamplingBridgeStanContext,
@@ -325,6 +318,7 @@ function _install_subsampling_anchor_state!(ctx::SubsamplingBridgeStanContext,
     ctx.anchor_kernel_values = state.anchor_kernel_values
     ctx.anchor_envelope = state.envelope
     ctx.likelihood_hessian = state.likelihood_hessian
+    ctx.logit_residual = state.logit_residual
     ctx.full_anchor = state.full_anchor
     ctx.prior_anchor = state.prior_anchor
     return ctx
@@ -447,13 +441,7 @@ function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
         ctx.calls.prior_gradient += 1
         @. out = ctx.full_anchor - ctx.prior_x + ctx.prior_anchor
         if ctx.use_hcv
-            likelihood_hessian = something(ctx.likelihood_hessian)
-            displacement = ctx.hcv_displacement
-            @. displacement = x - ctx.anchor
-            displacement2 = dot(displacement, displacement)
-            α = ctx.hcv_damping / (ctx.hcv_damping + displacement2)
-            mul!(ctx.hcv_product, likelihood_hessian, displacement)
-            @. out += α * ctx.hcv_product
+            PDMPSamplers.add_logit_control!(out, something(ctx.logit_residual), x)
         end
         return out
     end
@@ -465,29 +453,19 @@ function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
         ctx.calls.prior_hvp += 1
         out .*= -1
         if ctx.use_hcv
-            likelihood_hessian = something(ctx.likelihood_hessian)
-            displacement = ctx.hcv_displacement
-            @. displacement = x - ctx.anchor
-            denominator = ctx.hcv_damping + dot(displacement, displacement)
-            α = ctx.hcv_damping / denominator
-            derivative_α = -2 * ctx.hcv_damping * dot(displacement, v) /
-                denominator^2
-            mul!(ctx.hcv_product, likelihood_hessian, displacement)
-            mul!(ctx.hcv_direction_product, likelihood_hessian, v)
-            @. out += α * ctx.hcv_direction_product + derivative_α * ctx.hcv_product
+            PDMPSamplers.add_logit_control!(out, something(ctx.logit_residual), x, v)
         end
         return out
     end
 
     function residual_oracle!(out, x, subset, anchor)
-        fill!(out, 0.0)
-        α = 0.0
-        if ctx.use_hcv
-            displacement = ctx.hcv_displacement
-            @. displacement = x - ctx.anchor
-            displacement2 = dot(displacement, displacement)
-            α = ctx.hcv_damping / (ctx.hcv_damping + displacement2)
+        logit_residual = ctx.logit_residual
+        if logit_residual !== nothing
+            logit_residual(out, x, subset, anchor)
+            ctx.calls.analytic_residual += 1
+            return out
         end
+        fill!(out, 0.0)
         @inbounds for i in subset
             multiplier = ctx.observation_multipliers[i]
             if F in (:bernoulli, :binomial, :independent_bernoulli)
@@ -496,12 +474,6 @@ function _build_subsampling_bss_model(ctx::SubsamplingBridgeStanContext{F};
                     eta = _subsampling_eta(ctx, i, k, x)
                     Δη = multiplier * (LogExpFunctions.logistic(eta) -
                         ctx.anchor_kernel_values[i, k])
-                    if ctx.use_hcv
-                        predictor_delta = eta - ctx.anchor_predictors[i, k]
-                        p_anchor = ctx.anchor_kernel_values[i, k]
-                        Δη -= α * multiplier * p_anchor * (1 - p_anchor) *
-                            predictor_delta
-                    end
                     _add_subsampling_predictor!(out, ctx, i, k, Δη)
                 end
             elseif F === :poisson

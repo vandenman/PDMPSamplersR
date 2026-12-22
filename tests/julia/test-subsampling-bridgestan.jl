@@ -151,6 +151,30 @@ end
         finite_difference_hvp = (gradient_plus - gradient_minus) / (2epsilon)
         @test analytic_hvp ≈ finite_difference_hvp atol=1e-7 rtol=1e-7
 
+        # A Hessian control variate must switch its prepared gradient, Hessian,
+        # residual oracle and envelope together when activating a bank entry.
+        hcv_bank_model, _, hcv_manager = RB._build_subsampling_bss_model(
+            hcv_ctx; anchor_capacity=2)
+        hcv_anchor = [0.2, -0.15, 0.1]
+        hcv_prepared = RB._prepare_subsampling_anchor(hcv_ctx, hcv_anchor)
+        hcv_manager.active_idx = RB._insert_subsampling_anchor!(hcv_manager, hcv_prepared)
+        hcv_full_calls = hcv_ctx.calls.full_gradient
+        PDMPSamplers.refresh_anchor!(hcv_bank_model.grad, hcv_anchor)
+        @test hcv_ctx.logit_residual === hcv_prepared.logit_residual
+        @test hcv_ctx.calls.full_gradient == hcv_full_calls
+        hcv_bank_model.grad.deterministic_gradient!(estimate_mean, theta)
+        for i in 1:4
+            hcv_bank_model.grad.residual_oracle(residual, theta, (i,), hcv_anchor)
+            estimate_mean .+= residual
+        end
+        @test estimate_mean ≈ -full_log_gradient atol=1e-10 rtol=1e-10
+        hcv_bank_model.grad.deterministic_hvp!(analytic_hvp, theta, velocity)
+        hcv_bank_model.grad.deterministic_gradient!(
+            gradient_plus, theta .+ epsilon .* velocity)
+        hcv_bank_model.grad.deterministic_gradient!(
+            gradient_minus, theta .- epsilon .* velocity)
+        @test analytic_hvp ≈ (gradient_plus - gradient_minus) / (2epsilon) atol=1e-7 rtol=1e-7
+
         bank_ctx = _new_test_context(lib_standard,
             data_path, prior_path, likelihood_design, offsets, 4, 2, 3, anchor)
         bank_model, bank_adapter, manager = RB._build_subsampling_bss_model(

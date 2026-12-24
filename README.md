@@ -19,11 +19,8 @@ remotes::install_github("vandenman/PDMPSamplersR")
 
 ## Usage
 
-After installation, use the [shared documentation](https://vandenman.github.io/PDMPSamplers.jl/dev/r)
-for setup, sampling, and results. Its [worked examples](https://vandenman.github.io/PDMPSamplers.jl/dev/examples/stan-workflows)
-show the same workflows in R and Julia. The [R function reference](https://vandenman.github.io/PDMPSamplers.jl/dev/r/reference)
-contains the help pages, also available locally with
-`?PDMPSamplersR::pdmp_model` and `?PDMPSamplersR::pdmp_sample`.
+After installation, use the [shared documentation](https://vandenman.github.io/PDMPSamplers.jl/dev/getting-started) for setup, sampling, and results.
+The [R function reference](https://vandenman.github.io/PDMPSamplers.jl/dev/r/reference) contains the help pages, also available locally with `?PDMPSamplersR::pdmp_model` and `?PDMPSamplersR::pdmp_sample`.
 
 ## References
 

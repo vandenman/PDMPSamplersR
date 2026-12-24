@@ -2,40 +2,35 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <link rel="canonical" href="https://vandenman.github.io/PDMPSamplers.jl/dev/r">
+  <link rel="canonical" href="https://vandenman.github.io/PDMPSamplers.jl/dev/getting-started">
   <title>PDMPSamplersR documentation has moved</title>
   <script>
-    const base = "https://vandenman.github.io/PDMPSamplers.jl/dev/r";
+    const base = "https://vandenman.github.io/PDMPSamplers.jl/dev";
+    const guide = base + "/getting-started";
+    const reference = base + "/r/reference";
     const articles = {
-      "stan-examples": "stan-workflows",
-      "riclpm-dependent-slab": "riclpm",
-      "omrf-custom-stan-subsampling": "omrf"
+      "stan-examples": "getting-started",
+      "riclpm-dependent-slab": "variable-selection",
+      "omrf-custom-stan-subsampling": "subsampling"
     };
     const article = window.location.pathname.match(/\/articles\/([^/]+)\.html$/);
     const match = window.location.pathname.match(/\/reference\/([^/]+)\.html$/);
     if (article && Object.prototype.hasOwnProperty.call(articles, article[1])) {
-      window.location.replace("https://vandenman.github.io/PDMPSamplers.jl/dev/examples/" + articles[article[1]]);
+      window.location.replace(base + "/" + articles[article[1]]);
     } else if (match && match[1] === "index") {
-      window.location.replace(base + "/reference");
+      window.location.replace(reference);
     } else if (match) {
-      fetch(base + "/reference-map.json")
-        .then(response => {
-          if (!response.ok) throw new Error("Reference map unavailable");
-          return response.json();
-        })
-        .then(map => window.location.replace(
-          Object.prototype.hasOwnProperty.call(map, match[1])
-            ? base + "/reference/" + map[match[1]]
-            : base
-        ))
-        .catch(() => window.location.replace(base));
+      const target = base + "/r-api/reference/" + match[1] + ".html";
+      fetch(target, { method: "HEAD" })
+        .then(response => window.location.replace(response.ok ? target : reference))
+        .catch(() => window.location.replace(reference));
     } else {
-      window.location.replace(base);
+      window.location.replace(guide);
     }
   </script>
 </head>
 <body>
   <p>The R documentation is now part of the
-    <a href="https://vandenman.github.io/PDMPSamplers.jl/dev/r">shared PDMPSamplers site</a>.</p>
+    <a href="https://vandenman.github.io/PDMPSamplers.jl/dev/getting-started">shared PDMPSamplers site</a>.</p>
 </body>
 </html>

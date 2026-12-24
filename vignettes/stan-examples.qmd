@@ -88,10 +88,6 @@ cover:
 4. Logistic regression
 5. A Bayesian t-test with Bayes factor computation
 
-The [shared worked examples](https://vandenman.github.io/PDMPSamplers.jl/dev/examples/stan-workflows)
-pair these R workflows with Julia code. Use that site for the maintained
-cross-language guide; this package vignette retains the R-only code and plots.
-
 ## Multivariate normal with ZigZag
 
 We start by sampling from a 5-dimensional multivariate normal

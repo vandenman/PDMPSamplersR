@@ -13,7 +13,7 @@ Description: More about what it does (maybe more than one line).
     Continuation lines should be indented.
 License: MIT + file LICENSE
 Depends: R (>= 3.5.0)
-URL: https://vandenman.github.io/PDMPSamplers.jl/dev/r,
+URL: https://vandenman.github.io/PDMPSamplers.jl/dev/getting-started,
     https://github.com/vandenman/PDMPSamplersR
 BugReports: https://github.com/vandenman/PDMPSamplersR/issues
 Encoding: UTF-8

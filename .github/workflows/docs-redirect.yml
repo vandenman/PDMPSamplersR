@@ -13,8 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # 404.html maps old reference URLs via the shared site's generated
-      # reference-map.json and sends the three articles to worked examples.
+      # 404.html redirects existing reference topics and old articles to the
+      # published shared site.
       - name: Redirect the former R site to the shared docs
         uses: JamesIves/github-pages-deploy-action@v4
         with:

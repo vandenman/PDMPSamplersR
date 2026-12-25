@@ -345,12 +345,12 @@ test_that("brms full-data and subsampled runs package their results", {
   skip_if_no_brms_setup()
   data <- data.frame(x = seq(-1, 1, length.out = 20),
                      y = rep(c(0L, 1L), 10))
-  for (subset in list(NULL, 5L)) {
+  for (subsampling in list(NULL, brms_subsampling(5L))) {
     fit <- brm_pdmp(y ~ x, flow = zigzag(), algorithm = grid_thinning_strategy(N = 30L), data = data,
       family = brms::bernoulli(), T = 2, t_warmup = 0.4, seed = 44L, show_progress = FALSE,
-      subsampling = brms_subsampling(subset))
+      subsampling = subsampling)
     expect_s3_class(fit, "brmsfit")
-    expect_identical(attr(fit, "subsampling"), !is.null(subset))
+    expect_identical(attr(fit, "subsampling"), !is.null(subsampling))
     expect_true(is.list(attr(fit, "pdmp_stats")))
     expect_true(all(is.finite(posterior::as_draws_matrix(fit))))
   }

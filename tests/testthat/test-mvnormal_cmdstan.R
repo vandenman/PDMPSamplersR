@@ -32,12 +32,8 @@ test_that("mvnormal ZigZag with known mean and covariance recovers parameters", 
   on.exit(unlink(data_path))
   write_stan_json(stan_data, data_path)
 
-  result <- pdmp_sample_from_stanmodel(
-    model_path, data_path,
-    flow = "ZigZag", T = 10000,
-    flow_mean = mean_vec, flow_cov = cov_matrix,
-    show_progress = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(model_path, data_path), zigzag(mean = mean_vec, cov = cov_matrix),
+    thinning_strategy(), T = 10000, show_progress = FALSE)
   est_mean <- mean(result)
   est_cov  <- cov(result)
 
@@ -67,11 +63,8 @@ test_that("mvnormal ZigZag GridThinningStrategy recovers parameters", {
   on.exit(unlink(data_path))
   write_stan_json(stan_data, data_path)
 
-  result <- pdmp_sample_from_stanmodel(
-    model_path, data_path,
-    flow = "ZigZag", algorithm = "GridThinningStrategy", T = 10000,
-    show_progress = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(model_path, data_path), zigzag(), grid_thinning_strategy(N = 30L),
+    T = 10000, show_progress = FALSE)
 
   est_mean <- mean(result)
   est_cov  <- cov(result)
@@ -105,15 +98,12 @@ test_that("spike-and-slab with diagonal covariance recovers inclusion probabilit
 
   prior_incl_prob <- seq(0.1, 0.9, length.out = d)
 
-  result <- pdmp_sample_from_stanmodel(
-    model_path, data_path,
-    flow = "ZigZag", T = 10000,
-    algorithm = "GridThinningStrategy",
-    sticky = TRUE, can_stick = rep(TRUE, d),
-    model_prior = bernoulli(prior_incl_prob),
-    parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))),
-    show_progress = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(model_path, data_path), zigzag(),
+    sticky(grid_thinning_strategy(N = 30L),
+      model_prior = bernoulli(prior_incl_prob),
+      slab_density_at_zero = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))),
+      can_stick = rep(TRUE, d)),
+    T = 10000, show_progress = FALSE)
 
   est_incl <- inclusion_probs(result)
 
@@ -147,15 +137,12 @@ test_that("spike-and-slab with beta-binomial prior recovers model probabilities"
 
   mp <- betabernoulli(1, 1)
 
-  result <- pdmp_sample_from_stanmodel(
-    model_path, data_path,
-    flow = "ZigZag", T = 10000,
-    algorithm = "GridThinningStrategy",
-    sticky = TRUE, can_stick = rep(TRUE, d),
-    model_prior = mp,
-    parameter_prior = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))),
-    show_progress = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(model_path, data_path), zigzag(),
+    sticky(grid_thinning_strategy(N = 30L),
+      model_prior = mp,
+      slab_density_at_zero = dnorm(rep(0, d), mean_vec, sqrt(diag(cov_matrix))),
+      can_stick = rep(TRUE, d)),
+    T = 10000, show_progress = FALSE)
 
   samples <- discretize(result, chain = 1L, dt = .25)
 
@@ -216,16 +203,12 @@ test_that("logistic regression with spike-and-slab recovers parameters", {
   on.exit(unlink(data_path))
   write_stan_json(stan_data, data_path)
 
-  result <- pdmp_sample_from_stanmodel(
-    model_path, data_path,
-    flow = "ZigZag", T = 20000,
-    algorithm = "GridThinningStrategy",
-    sticky = TRUE,
-    can_stick = c(FALSE, rep(TRUE, d)),
-    model_prior = bernoulli(0.5),
-    parameter_prior = dnorm(rep(0, d + 1), 0, sd_prior),
-    show_progress = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(model_path, data_path), zigzag(),
+    sticky(grid_thinning_strategy(N = 30L),
+      model_prior = bernoulli(0.5),
+      slab_density_at_zero = dnorm(rep(0, d + 1), 0, sd_prior),
+      can_stick = c(FALSE, rep(TRUE, d))),
+    T = 20000, show_progress = FALSE)
 
   est_coef  <- mean(result)
   true_coef <- c(intercept, beta)
@@ -274,17 +257,12 @@ test_that("t-test Bayes factor is close to analytic result", {
   on.exit(unlink(data_path))
   write_stan_json(stan_data, data_path)
 
-  result <- pdmp_sample_from_stanmodel(
-    model_path, data_path,
-    flow = "ZigZag", T = 100000,
-    algorithm = "GridThinningStrategy",
-    grid_n = 30,
-    sticky = TRUE,
-    can_stick = c(FALSE, TRUE, FALSE),
-    model_prior = bernoulli(0.5),
-    parameter_prior = rep(dcauchy(0, 0, rscale), 3),
-    show_progress = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(model_path, data_path), zigzag(),
+    sticky(grid_thinning_strategy(N = 30),
+      model_prior = bernoulli(0.5),
+      slab_density_at_zero = rep(dcauchy(0, 0, rscale), 3),
+      can_stick = c(FALSE, TRUE, FALSE)),
+    T = 100000, show_progress = FALSE)
 
   prior_inclusion_prob    <- 0.5
   posterior_inclusion_prob <- inclusion_probs(result)[2]

@@ -101,21 +101,23 @@ test_that("public independent-slab OMRF supports subsampling AdaptiveBoomerang",
     show_progress = FALSE, materialize = FALSE
   )
   full_fit <- do.call(
-    pdmp_sample_from_stanmodel, c(common, list(seed = 1901L)))
-  subsampling_fit <- do.call(
-    pdmp_sample_from_stanmodel,
-    c(common, list(subsampling = subsampling, seed = 1902L)))
+    PDMPSamplersR:::.pdmp_sample_stan, c(common, list(seed = 1901L)))
+  # The object interface uses exactly the same release coefficients, with
+  # nonselectable threshold coordinates disabled using Inf.
+  release_rates <- c(rep(Inf, 3L), (0.35 / 0.65) * parameter_prior[4:6])
+  model <- pdmp_model(compiled, full, subsampling = subsampling)
+  alg <- sticky(grid_thinning_strategy(N = 6L, t_max = 0.1,
+                curvature_backend = "finite_difference"), release_rates)
+  subsampling_fit <- pdmp_sample(model, adaptive_boomerang(6), alg,
+    T = 1.5, t_warmup = 0.3, x0 = common$x0, theta0 = common$theta0,
+    seed = 1902L, show_progress = FALSE, materialize = FALSE)
   # A longer run so that the main phase reaches subsampled proposals.
-  bank_common <- common
-  bank_common$T <- 15
-  bank_fit <- do.call(
-    pdmp_sample_from_stanmodel,
-    c(bank_common, list(
-      subsampling = subsampling,
-      subsampling_use_anchor_bank = TRUE,
-      subsampling_anchor_updates = 1L,
-      subsampling_require_no_main_full_data = TRUE,
-      seed = 1905L)))
+  bank_subsampling <- stan_subsampling(6L, 1L, prior, envelope, anchor = rep(0, 6L),
+    n_anchor_updates = 1L, use_anchor_bank = TRUE, require_no_main_full_data = TRUE)
+  bank_model <- pdmp_model(compiled, full, subsampling = bank_subsampling)
+  bank_fit <- pdmp_sample(bank_model, adaptive_boomerang(6), alg,
+    T = 15, t_warmup = 0.3, x0 = common$x0, theta0 = common$theta0,
+    seed = 1905L, show_progress = FALSE, materialize = FALSE)
   expect_s3_class(full_fit, "pdmp_result")
   expect_s3_class(subsampling_fit, "pdmp_result")
   expect_s3_class(bank_fit, "pdmp_result")

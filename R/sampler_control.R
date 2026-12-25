@@ -1,14 +1,8 @@
 #' Additional sampler controls
 #'
-#' Pass this object as `control` to [pdmp_sample()],
-#' [pdmp_sample_from_stanmodel()] or [brm_pdmp()]. Settings apply to that call
+#' Pass this object as `control` to [pdmp_sample()] or [brm_pdmp()]. Settings apply to that call
 #' only, including when a worker is reused for another model.
 #'
-#' @param grid_n_min Minimum grid size, or `NULL` for `min(grid_n, 5)`.
-#' @param grid_bound_violation Grid bound violation policy: `NULL` uses the
-#'   sampler default; otherwise `"throw"`, `"shrink"`, or `"count"`.
-#' @param adaptive_boomerang_refresh_rate Initial refresh rate for adaptive
-#'   Boomerang dynamics. The default is 0.1.
 #' @param warmup_stop Optional named list configuring adaptive warmup stopping:
 #'   `min_time`, `max_time`, `stable_time`, `min_events`, and `check_every`.
 #'   An empty list enables defaults (one quarter, all, and one quarter of
@@ -20,22 +14,22 @@
 #' @param hcv_cache Reuse OMRF Hessian products along a flight.
 #' @param check_fast_deterministic Compare the fast OMRF deterministic gradient
 #'   with its generic evaluation. Intended for diagnostics; adds overhead.
+#' @param warmup_adaptation_interval For Stan models, nonnegative time between
+#'   dynamics adaptation attempts during warmup; `NULL` uses ten equally spaced
+#'   windows and zero attempts adaptation at every event.
+#' @param boomerang_variance_floor_fraction For Stan adaptive diagonal Boomerang,
+#'   opt-in minimum fraction of preadaptation variance for named scale coordinates.
+#' @param flow_specification Role of an explicitly supplied Stan flow reference:
+#'   `"initial"` permits adaptation, `"frozen"` checks that the retained flow
+#'   matches the request, and `"auto"` selects the role based on warmup.
 #' @return A sampler control list.
 #' @md
 #' @export
-sampler_control <- function(grid_n_min = NULL, grid_bound_violation = NULL,
-    adaptive_boomerang_refresh_rate = 0.1, warmup_stop = NULL,
+sampler_control <- function(warmup_stop = NULL,
     profile = FALSE, research_diagnostics = FALSE, hcv_cache = TRUE,
-    check_fast_deterministic = FALSE) {
-  if (!is.null(grid_n_min) &&
-      (!rlang::is_integerish(grid_n_min, n = 1L, finite = TRUE) || grid_n_min < 1))
-    cli::cli_abort("{.arg grid_n_min} must be a positive integer or NULL.")
-  if (!is.null(grid_bound_violation))
-    grid_bound_violation <- match.arg(grid_bound_violation, c("throw", "shrink", "count"))
-  if (!is.numeric(adaptive_boomerang_refresh_rate) ||
-      length(adaptive_boomerang_refresh_rate) != 1L ||
-      !is.finite(adaptive_boomerang_refresh_rate) || adaptive_boomerang_refresh_rate < 0)
-    cli::cli_abort("{.arg adaptive_boomerang_refresh_rate} must be finite and nonnegative.")
+    check_fast_deterministic = FALSE, warmup_adaptation_interval = NULL,
+    boomerang_variance_floor_fraction = 0,
+    flow_specification = c("auto", "initial", "frozen")) {
   for (name in c("profile", "research_diagnostics", "hcv_cache", "check_fast_deterministic")) {
     value <- get(name)
     if (!is.logical(value) || length(value) != 1L || is.na(value))
@@ -55,12 +49,16 @@ sampler_control <- function(grid_n_min = NULL, grid_bound_violation = NULL,
         cli::cli_abort("Invalid warmup stopping setting {.arg {name}}.")
     }
   }
-  structure(list(grid_n_min = if (is.null(grid_n_min)) NULL else as.integer(grid_n_min),
-    grid_bound_violation = grid_bound_violation,
-    adaptive_boomerang_refresh_rate = as.numeric(adaptive_boomerang_refresh_rate),
-    warmup_stop = warmup_stop, profile = profile,
+  if (!is.null(warmup_adaptation_interval))
+    .validate_nonnegative_scalar(warmup_adaptation_interval, "warmup_adaptation_interval")
+  .validate_nonnegative_scalar(boomerang_variance_floor_fraction, "boomerang_variance_floor_fraction")
+  flow_specification <- match.arg(flow_specification)
+  structure(list(warmup_stop = warmup_stop, profile = profile,
     research_diagnostics = research_diagnostics, hcv_cache = hcv_cache,
-    check_fast_deterministic = check_fast_deterministic), class = "pdmp_sampler_control")
+    check_fast_deterministic = check_fast_deterministic,
+    warmup_adaptation_interval = warmup_adaptation_interval,
+    boomerang_variance_floor_fraction = boomerang_variance_floor_fraction,
+    flow_specification = flow_specification), class = "pdmp_sampler_control")
 }
 
 .validate_sampler_control <- function(control) {
@@ -71,7 +69,7 @@ sampler_control <- function(grid_n_min = NULL, grid_bound_violation = NULL,
 
 #' Stan compilation options
 #'
-#' Pass as `compile_options` to [pdmp_sample_from_stanmodel()], [brm_pdmp()]
+#' Pass as `compile_options` to [pdmp_model()], [brm_pdmp()]
 #' or [compile_pdmp_stan_model()]. Existing compiled libraries can be reused;
 #' use a separate cache directory when changing toolchains.
 #' @param cache Use a content-addressed compilation cache.

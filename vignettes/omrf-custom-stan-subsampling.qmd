@@ -183,25 +183,21 @@ stopifnot(isTRUE(all.equal(
 )))
 
 slab <- dense_gaussian_slab(
-  0, matrix(stan_data$prior_interaction_sd^2, 1, 1),
+  rep(0, 3), diag(rep(stan_data$prior_interaction_sd^2, 3)),
   coef = "interactions_0"
 )
-common <- list(
-  path_to_stanmodel = compiled, standata = stan_data,
-  flow = "ZigZag", algorithm = "GridThinningStrategy",
-  T = 300, grid_n = 15L, grid_t_max = 0.5,
-  sticky = TRUE, can_stick = "interactions_0",
-  model_prior = betabernoulli(1, 4), slab_prior = slab,
-  show_progress = FALSE, materialize = FALSE
-)
+model <- pdmp_model(compiled, stan_data)
+subsampled_model <- pdmp_model(compiled, stan_data, subsampling = subsampling)
+flow <- zigzag()
+alg <- aggregate_sticky(grid_thinning_strategy(N = 15L, t_max = 0.5),
+                        betabernoulli(1, 4), slab, can_stick = "interactions_0")
 seeds <- 901:903
-full_fits <- lapply(seeds, function(seed) {
-  do.call(pdmp_sample_from_stanmodel, c(common, list(seed = seed)))
-})
-subsampling_fits <- lapply(seeds, function(seed) {
-  do.call(pdmp_sample_from_stanmodel,
-          c(common, list(subsampling = subsampling, seed = seed)))
-})
+sample_fit <- function(model, seed) {
+  pdmp_sample(model, flow, alg, T = 300, seed = seed,
+              show_progress = FALSE, materialize = FALSE)
+}
+full_fits <- lapply(seeds, function(seed) sample_fit(model, seed))
+subsampling_fits <- lapply(seeds, function(seed) sample_fit(subsampled_model, seed))
 replicated_summary <- function(fits) {
   run_means <- do.call(cbind, lapply(fits, mean))
   run_variances <- do.call(cbind, lapply(fits, function(fit) diag(var(fit))))

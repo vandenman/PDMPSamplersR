@@ -33,7 +33,7 @@ test_that("BPS preserves frozen CLPM coordinates at the R/Julia bridge", {
     materialize = FALSE
   )
 
-  independent <- do.call(pdmp_sample_from_stanmodel,
+  independent <- do.call(PDMPSamplersR:::.pdmp_sample_stan,
     c(common, list(seed = 20260702L)))
   expect_s3_class(independent, "pdmp_result")
   expect_equal(independent$d, 62L)
@@ -41,7 +41,7 @@ test_that("BPS preserves frozen CLPM coordinates at the R/Julia bridge", {
 
   dependent_common <- common
   dependent_common$parameter_prior <- NULL
-  dependent <- do.call(pdmp_sample_from_stanmodel, c(dependent_common, list(
+  dependent <- do.call(PDMPSamplersR:::.pdmp_sample_stan, c(dependent_common, list(
     slab_prior = dense_gaussian_slab(
       rep(0, length(sticky)), diag(length(sticky)), coef = sticky),
     seed = 20260703L

@@ -5365,7 +5365,7 @@ function r_pdmp_stan_subsampling(prepared, subsampling, x0, flow_type::String,
         warmup_adaptation_interval::Union{Nothing,Float64}=nothing,
         boomerang_variance_floor_fraction::Float64=0.0,
         sticky::Bool=false, can_stick=nothing, model_prior=nothing,
-        parameter_prior=nothing, slab_prior=nothing,
+        parameter_prior=nothing, slab_prior=nothing, release_rates=nothing,
         show_progress::Bool=true, n_chains::Int=1, threaded::Bool=false,
         seed::Union{Integer,Nothing}=nothing,
         adaptive_scheme::String="diagonal",
@@ -5492,7 +5492,7 @@ function r_pdmp_stan_subsampling(prepared, subsampling, x0, flow_type::String,
     parameter_prior_vec = isnothing(parameter_prior) ? nothing :
         _as_float_vector(parameter_prior)
     alg = _build_sticky_event_algorithm(alg0, sticky, model_prior,
-        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names)
+        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names; release_rates)
     sbopts = SupportBoundaryOptions(;
         detect_boundaries = support_boundary_mode != "error",
         mode = Symbol(support_boundary_mode),
@@ -5574,11 +5574,11 @@ function r_pdmp_stan_subsampling(prepared, subsampling, x0, flow_type::String,
             # finalization compatible with the current Julia trace layout;
             # this is reached only when opt-in window diagnostics are active.
             # Window diagnostics cover the requested local retained interval,
-            # not merely the last event time.  T is the total horizon passed
-            # by the R interface, so remove the warmup portion here.
+            # not merely the last event time.  T is the length of the main
+            # (retained) run, which starts after the warmup.
             final_time = isnan(manager.window_diagnostics.origin) ?
-                t0 + max(0.0, T - t_warmup) :
-                manager.window_diagnostics.origin + max(0.0, T - t_warmup)
+                t0 + t_warmup + T :
+                manager.window_diagnostics.origin + T
             _finish_omrf_windows!(manager, stats, final_time, flow)
         end
     end

@@ -42,6 +42,9 @@ jobs:
         with:
           use-public-rspm: true
 
+      - uses: r-lib/actions/setup-pandoc@v2
+        if: matrix.config.julia && matrix.config.os == 'ubuntu-latest'
+
       - name: Compute R cache keys
         if: matrix.config.os == 'macOS-latest'
         shell: Rscript {0}
@@ -55,12 +58,36 @@ jobs:
         with:
           # local::. is needed for quarto vignettes on Windows.
           # JuliaCall dev version is needed for the libunwind fix on Ubuntu 24.04.
-          extra-packages: any::rcmdcheck, any::BH, any::RcppEigen, github::Non-Contradiction/JuliaCall, local::.
+          extra-packages: >-
+            any::rcmdcheck, any::BH, any::RcppEigen, github::Non-Contradiction/JuliaCall, local::.
+            ${{ matrix.config.julia && matrix.config.os == 'ubuntu-latest' && 'any::pkgdown' || '' }}
           needs: check
 
       - name: Set up Julia + R integration
         if: matrix.config.julia
         uses: ./.github/actions/setup-julia-r
+
+      - uses: actions/checkout@v7
+        if: matrix.config.julia && matrix.config.os == 'ubuntu-latest'
+        with:
+          repository: vandenman/PDMPSamplers.jl
+          path: _docs_site
+
+      - name: Smoke test R Stan examples from shared docs
+        if: matrix.config.julia && matrix.config.os == 'ubuntu-latest'
+        env:
+          RENV_CONFIG_AUTOLOADER_ENABLED: 'false'
+        run: julia --startup-file=no _docs_site/docs/smoke/stan_workflows.jl --language r
+
+      - name: Check shared R function reference
+        if: matrix.config.julia && matrix.config.os == 'ubuntu-latest'
+        env:
+          RENV_CONFIG_AUTOLOADER_ENABLED: 'false'
+        run: Rscript --vanilla _docs_site/docs/build_r_reference.R .
+
+      - name: Remove shared docs checkout
+        if: always() && matrix.config.julia && matrix.config.os == 'ubuntu-latest'
+        run: rm -rf _docs_site
 
       - name: Cache cmdstanr and CmdStan on macOS
         if: matrix.config.os == 'macOS-latest'

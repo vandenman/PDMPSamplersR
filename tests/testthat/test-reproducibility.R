@@ -42,14 +42,10 @@ test_that("pdmp_sample with a seed returns an identical ZigZag trace twice", {
   neg_grad <- function(x) x
   x0 <- c(0.25, -0.75)
 
-  result_1 <- pdmp_sample(
-    neg_grad, d = d, flow = "ZigZag", T = 500,
-    x0 = x0, seed = 42, show_progress = FALSE
-  )
-  result_2 <- pdmp_sample(
-    neg_grad, d = d, flow = "ZigZag", T = 500,
-    x0 = x0, seed = 42, show_progress = FALSE
-  )
+  result_1 <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 500, x0 = x0, seed = 42,
+    show_progress = FALSE)
+  result_2 <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 500, x0 = x0, seed = 42,
+    show_progress = FALSE)
 
   expect_identical_skeleton(result_1, result_2)
 })
@@ -61,25 +57,11 @@ test_that("pdmp_sample with a seed returns an identical AdaptiveBoomerang trace 
   d <- 2
   neg_grad <- function(x) x
 
-  result_1 <- pdmp_sample(
-    neg_grad, d = d,
-    flow = "AdaptiveBoomerang",
-    T = 5000,
-    algorithm = "GridThinningStrategy",
-    adaptive_scheme = "fullrank",
-    seed = 1234,
-    show_progress = FALSE
-  )
+  result_1 <- pdmp_sample(pdmp_model(d, neg_grad), adaptive_boomerang(scheme = "fullrank"),
+    grid_thinning_strategy(N = 30L), T = 5000, seed = 1234, show_progress = FALSE)
 
-  result_2 <- pdmp_sample(
-    neg_grad, d = d,
-    flow = "AdaptiveBoomerang",
-    T = 5000,
-    algorithm = "GridThinningStrategy",
-    adaptive_scheme = "fullrank",
-    seed = 1234,
-    show_progress = FALSE
-  )
+  result_2 <- pdmp_sample(pdmp_model(d, neg_grad), adaptive_boomerang(scheme = "fullrank"),
+    grid_thinning_strategy(N = 30L), T = 5000, seed = 1234, show_progress = FALSE)
 
   expect_identical_skeleton(result_1, result_2)
 })
@@ -94,16 +76,12 @@ test_that("pdmp_sample seed controls default x0 without advancing R's RNG", {
   set.seed(2026)
   seed_before <- .Random.seed
 
-  result_1 <- pdmp_sample(
-    neg_grad, d = d, flow = "ZigZag", T = 500,
-    seed = 7, show_progress = FALSE
-  )
+  result_1 <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 500, seed = 7,
+    show_progress = FALSE)
   seed_after <- .Random.seed
 
-  result_2 <- pdmp_sample(
-    neg_grad, d = d, flow = "ZigZag", T = 500,
-    seed = 7, show_progress = FALSE
-  )
+  result_2 <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 500, seed = 7,
+    show_progress = FALSE)
 
   expect_identical(seed_after, seed_before)
   expect_identical_skeleton(result_1, result_2)

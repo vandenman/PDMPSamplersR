@@ -8,25 +8,14 @@
 #' @param data A data frame containing the variables in the model.
 #' @param family A family object (e.g., `gaussian()`, `bernoulli()`).
 #' @param prior A `brmsprior` object or NULL for default priors.
-#' @param flow Character string specifying the PDMP flow type.
-#' @param algorithm Character string specifying the Poisson time strategy.
-#' @param adaptive_scheme Character string for AdaptiveBoomerang covariance
-#'   adaptation: `"diagonal"`, `"fullrank"`, or `"lowrank"`.
-#' @param T Numeric total simulation time.
+#' @param flow A dynamics specification from [zigzag()] or another flow constructor.
+#' @param algorithm An event-time strategy from [grid_thinning_strategy()] or
+#'   a sticky strategy.
+#' @param T Numeric length of the main run, which starts after the warmup.
 #' @param t0 Numeric start time.
-#' @param t_warmup Numeric warmup duration. Auto-set for adaptive flows.
-#'    When subsampling is active and `t_warmup` is 0, it is automatically
-#'   set to 20\% of the sampling time.
-#' @param flow_mean Numeric vector for the flow reference mean, or NULL. For
-#'   observation subsampling this is also the fixed control-variate anchor and
-#'   initial position; supplying a posterior mode or other representative point
-#'   can materially tighten the residual envelope.
-#' @param flow_cov Numeric matrix for the flow covariance, or NULL.
-#' @param c0 Numeric thinning bound constant. With `ThinningStrategy` this
-#'   user-configured bound must dominate the deterministic subsampling component;
-#'   violations are detected and stop the sampler.
-#' @param grid_n Integer number of grid points for GridThinningStrategy.
-#' @param grid_t_max Numeric max grid interval for GridThinningStrategy.
+#' @param t_warmup Numeric warmup duration, run before the main run.
+#'   Auto-set for adaptive flows. When subsampling is active and `t_warmup`
+#'   is 0, it is automatically set to 20\% of `T`.
 #' @param show_progress Logical; show sampling progress bar.
 #' @param discretize_dt Numeric time step for discretization, or NULL
 #'   for automatic (yields ~1000 samples).
@@ -38,62 +27,7 @@
 #' @param compute_lp Logical; compute `lp__` via `BridgeStan::log_density()`
 #'   for each sample (default: FALSE). Adds overhead but enables
 #'   `bridge_sampler()` and populates the `lp__` diagnostic column.
-#' @param subsample_size Integer number of observations per subsample,
-#'   or NULL (default) for full-data gradients. With `GridThinningStrategy`
-#'   or a representable `ThinningStrategy` envelope,
-#'   subsampling acceleration is selected automatically when affine predictor,
-#'   first-batch likelihood, and trajectory providers are all available for
-#'   the requested dynamics. Ineligible models use exact full gradients.
-#' @param n_anchor_updates Integer number of anchor updates during warmup
-#'   (default: 0). For analytic subsampling sampling, each update prepares a
-#'   coherent anchor state containing the full and deterministic anchor
-#'   gradients, cached likelihood predictors, and residual envelope.
-#' @param use_hcv Logical; enable the certified analytic damped Hessian
-#'   control variate for subsampling affine Bernoulli-logit or binomial-logit
-#'   sampling (default: FALSE). Its likelihood Hessian and Taylor-remainder
-#'   envelope are prepared with each anchor, with Cauchy damping
-#'   `d / (d + ||x - anchor||^2)` in `d` unconstrained dimensions;
-#'   finite-difference HCV is not used.
-#' @param use_anchor_bank Logical; retain prepared warmup anchors and select
-#'   the nearest one at event boundaries (default: FALSE). Selection is
-#'   chain-local and performs no full-data gradient or envelope rebuild.
-#'   Requires `n_anchor_updates > 0`; use only `n_anchor_updates` for the
-#'   lower-memory single-anchor update mode.
-#' @param bank_capacity Integer capacity of the anchor bank (default: 20).
-#'   Least-recently-used entries are replaced during warmup. Each populated
-#'   entry stores predictor and kernel caches of order `N * K` plus a complete
-#'   residual envelope of order `N * R`; memory therefore grows linearly in
-#'   the populated capacity and can be substantial for large `N` or many
-#'   growth-envelope components. Benchmark representative models before using
-#'   a large capacity. Analytic HCV additionally stores one dense `d * d`
-#'   likelihood Hessian per populated anchor.
-#' @param curvature_backend Directional curvature evaluation: `"exact"`
-#'   (default) uses Hessian-vector products; `"finite_difference"` uses shifted
-#'   gradients and has finite-difference truncation error.
-#' @param sticky Logical; enable spike-and-slab variable selection for
-#'   population-level coefficients (default: FALSE). Requires
-#'   `model_prior` to be set. Sticky transitions redraw the complete velocity
-#'   from the exact law on each active coordinate stratum; no pre-freeze
-#'   velocity is restored. This applies to every supported dynamics, including
-#'   dense-preconditioned Zig-Zag.
-#' @param can_stick Optional logical vector indicating which non-intercept
-#'   population-level coefficients are candidates for selection. Length
-#'   must match the number of supported coefficients. If omitted, all
-#'   non-intercept population-level coefficients are candidates.
-#' @param model_prior A [bernoulli()] or [betabernoulli()] object specifying
-#'   the prior on model space.
-#' @param kappa Optional numeric vector of slab densities at zero for each
-#'   stickable coordinate (kappa in the sticky PDMP literature). If omitted,
-#'   derived automatically from the brms prior specification (only
-#'   `normal(0, s)` and `student_t(df, 0, s)` are supported for automatic
-#'   derivation).
-#' @param slab_prior Optional dependent slab prior created by
-#'   [dense_gaussian_slab()], [exchangeable_gaussian_slab()], or
-#'   [loglinear_gaussian_scale_slab()]. Mutually exclusive with `kappa`. Full-data
-#'   dependent slabs use the brms prior-only data as the base prior target;
-#'   subsampled brms dependent slabs are not yet supported. Adaptive Boomerang
-#'   is supported with `GridThinningStrategy` and requires positive warmup
-#'   (automatically set to one fifth of the sampling time when omitted).
+#' @param subsampling Optional object from [brms_subsampling()] grouping observation-subsampling settings.
 #' @param stanvars Optional `stanvar` object for custom Stan code.
 #' @param sample_prior Currently only `"no"` is supported.
 #' @param control Additional call-local settings from \code{\link{sampler_control}}.
@@ -135,6 +69,31 @@
 #'
 #' @export
 brm_pdmp <- function(
+    formula, data, family = gaussian(), prior = NULL,
+    flow = zigzag(), algorithm = grid_thinning_strategy(),
+    T = 50000, t0 = 0.0, t_warmup = 0.0, show_progress = TRUE,
+    discretize_dt = NULL, n_chains = 1L, threaded = FALSE, seed = NULL,
+    compute_lp = FALSE, subsampling = NULL, stanvars = NULL,
+    sample_prior = "no", save_model = NULL,
+    control = sampler_control(), compile_options = stan_compile_options(), ...) {
+  .require_sampler_specs(flow, algorithm)
+  dots <- match.call(expand.dots = FALSE)$...
+  dot_names <- names(dots)
+  if (length(dots) && (is.null(dot_names) || any(!nzchar(dot_names))))
+    cli::cli_abort("Additional brms arguments must be named.")
+  bridge_fields <- setdiff(names(formals(.brm_pdmp)), names(formals(brm_pdmp)))
+  bridge_args <- bridge_fields[stats::na.omit(pmatch(dot_names, bridge_fields, duplicates.ok = TRUE))]
+  if (length(bridge_args)) cli::cli_abort("Arguments {.arg {bridge_args}} belong in the flow, algorithm, or subsampling specifications.")
+  .brm_pdmp(formula = formula, data = data, family = family, prior = prior,
+            flow = flow, algorithm = algorithm, T = T, t0 = t0, t_warmup = t_warmup,
+            show_progress = show_progress, discretize_dt = discretize_dt,
+            n_chains = n_chains, threaded = threaded, seed = seed, compute_lp = compute_lp,
+            subsampling = subsampling, stanvars = stanvars, sample_prior = sample_prior,
+            save_model = save_model, control = control, compile_options = compile_options, ...)
+}
+
+# Internal brms bridge; the public entry point supplies sampler specifications.
+.brm_pdmp <- function(
     formula, data, family = gaussian(),
     prior = NULL,
     flow = c("ZigZag", "BouncyParticle", "Boomerang",
@@ -161,9 +120,21 @@ brm_pdmp <- function(
     stanvars = NULL, sample_prior = "no",
     save_model = NULL,
     control = sampler_control(), compile_options = stan_compile_options(),
-    ...
+    ..., subsampling = NULL
 ) {
   control <- .validate_sampler_control(control)
+  grid_bound <- "value_quadratic"
+  grid_curvature_bound <- NULL
+  release_rates <- NULL
+  infer_sticky_mask <- FALSE
+  supplied <- names(match.call())
+  list2env(.resolve_sampler_specs(flow, algorithm, control, supplied, "brms"), environment())
+  if (!is.null(subsampling)) {
+    if (!inherits(subsampling, "pdmp_brms_subsampling"))
+      cli::cli_abort("{.arg subsampling} must come from {.fn brms_subsampling}.")
+    .reject_spec_conflicts(supplied, names(subsampling), "subsampling")
+    list2env(unclass(subsampling), environment())
+  }
   compile_options <- .validate_compile_options(compile_options)
   require_brm_pdmp_namespace("brms")
   require_brm_pdmp_namespace("rstan")
@@ -354,8 +325,8 @@ brm_pdmp <- function(
   adaptive <- flow %in% c("AdaptiveBoomerang", "PreconditionedZigZag",
     "PreconditionedBPS", "DensePreconditionedZigZag", "DensePreconditionedBPS")
   if (t_warmup == 0 && (subsampled || adaptive)) {
-    t_warmup <- (T - t0) / 5
-    cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of sampling time).")
+    t_warmup <- T / 5
+    cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of {.arg T}).")
   }
 
   if (!is.null(save_model))
@@ -396,11 +367,18 @@ brm_pdmp <- function(
       if (is.null(model_prior) || !is.model_prior(model_prior)) {
         cli::cli_abort("Argument {.arg model_prior} must be provided when {.arg sticky} is {.code TRUE}.")
       }
-      can_stick_full <- map_can_stick(
-        unc_names,
-        supported_coef_names = supported_coef_names,
-        user_can_stick = can_stick
-      )
+      can_stick_full <- .map_sampler_can_stick(unc_names, supported_coef_names,
+                                                can_stick, infer_sticky_mask)
+      if (is.null(can_stick)) {
+        coef_idx <- .slab_coef_indices(slab_prior, length(unc_names), unc_names)
+        if (!is.null(coef_idx)) {
+          can_stick_full[!seq_along(unc_names) %in% coef_idx] <- FALSE
+        }
+        fixed <- .slab_fixed_included(slab_prior, length(unc_names), can_stick_full,
+                                      unc_names, model_prior)
+        if (length(fixed) && is.null(coef_idx)) slab_prior$coef <- which(can_stick_full)
+        can_stick_full[fixed] <- FALSE
+      }
       .validate_slab_prior_dimensions(slab_prior, length(unc_names), can_stick_full,
                                       unc_names = unc_names, model_prior = model_prior)
       sticky_args <- list(
@@ -417,7 +395,8 @@ brm_pdmp <- function(
         sticky, can_stick, model_prior, kappa,
         d = length(unc_names), unc_names = unc_names,
         supported_coef_names = supported_coef_names,
-        prior = brms_prior, subsampled = subsampled
+        prior = brms_prior, subsampled = subsampled,
+        release_rates = release_rates, infer_sticky_mask = infer_sticky_mask
       )
       sticky_args$slab_prior <- NULL
       sticky_args$unc_names <- unc_names
@@ -446,6 +425,7 @@ brm_pdmp <- function(
       c0 = c0,
       grid_n = as.integer(grid_n),
       grid_t_max = grid_t_max,
+      grid_bound = grid_bound, grid_curvature_bound = grid_curvature_bound,
       t0 = t0, T = T, t_warmup = t_warmup,
       adaptive_scheme = adaptive_scheme,
       discretize_dt = jl_discretize_dt,
@@ -459,6 +439,7 @@ brm_pdmp <- function(
       can_stick = sticky_args$can_stick,
       model_prior = sticky_args$model_prior,
       parameter_prior = sticky_args$parameter_prior,
+      release_rates = sticky_args$release_rates,
       n_anchor_updates = as.integer(n_anchor_updates),
       use_anchor_bank = isTRUE(use_anchor_bank),
       bank_capacity = as.integer(bank_capacity),
@@ -476,6 +457,7 @@ brm_pdmp <- function(
       c0 = c0,
       grid_n = as.integer(grid_n),
       grid_t_max = grid_t_max,
+      grid_bound = grid_bound, grid_curvature_bound = grid_curvature_bound,
       t0 = t0, T = T, t_warmup = t_warmup,
       adaptive_scheme = adaptive_scheme,
       discretize_dt = jl_discretize_dt,
@@ -489,6 +471,7 @@ brm_pdmp <- function(
       can_stick = sticky_args$can_stick,
       model_prior = sticky_args$model_prior,
       parameter_prior = sticky_args$parameter_prior,
+      release_rates = sticky_args$release_rates,
       slab_prior = sticky_args$slab_prior,
       unc_names = sticky_args$unc_names
     )
@@ -516,8 +499,18 @@ brm_pdmp <- function(
       supported_coef_names = sticky_args$supported_coef_names
     )
 
+    # Pooled across chains by PDMPSamplers.jl, as for pdmp_result estimators.
+    incl_pooled <- if (is.null(jl_result$inclusion_probs_pooled)) NULL else
+      build_sticky_inclusion_probs(
+        incl_raw = jl_result$inclusion_probs_pooled,
+        can_stick = sticky_args$can_stick,
+        unc_names = unc_names,
+        supported_coef_names = sticky_args$supported_coef_names
+      )[[1L]]
+
     attr(empty_fit, "sticky") <- list(
       inclusion_probs = incl_list,
+      inclusion_probs_pooled = incl_pooled,
       can_stick = sticky_args$can_stick,
       supported_coef_names = sticky_args$supported_coef_names,
       unc_names = unc_names,

@@ -13,7 +13,9 @@ validate_brms_sticky(
   unc_names,
   supported_coef_names = NULL,
   prior,
-  subsampled
+  subsampled,
+  release_rates = NULL,
+  infer_sticky_mask = FALSE
 )
 }
 \arguments{
@@ -35,6 +37,10 @@ derived from brms metadata.}
 \item{prior}{brms prior data frame.}
 
 \item{subsampled}{Logical, whether subsampling is active.}
+
+\item{release_rates}{Optional direct release-rate coefficients.}
+
+\item{infer_sticky_mask}{Whether to use the object-based mask conventions.}
 }
 \value{
 A list with validated `can_stick`, `model_prior`, and

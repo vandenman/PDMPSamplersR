@@ -109,7 +109,8 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
                                 n_chains = 1L, threaded = FALSE, seed = NULL,
                                 adaptive_scheme = "diagonal",
                                 unc_names = NULL,
-                                allow_zero_adaptive_warmup = FALSE) {
+                                allow_zero_adaptive_warmup = FALSE,
+                                release_rates = NULL, infer_sticky_mask = FALSE) {
 
   # Validate basic parameters
   d <- cast_integer(d, n = 1)
@@ -120,8 +121,6 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
 
   if (t_warmup < 0)
     cli::cli_abort("Argument {.arg t_warmup} must be non-negative.")
-  if (t_warmup >= T - t0)
-    cli::cli_abort("Argument {.arg t_warmup} ({t_warmup}) must be less than {.code T - t0} ({T - t0}).")
 
   flow <- match.arg(flow, c("ZigZag", "BouncyParticle", "Boomerang", "AdaptiveBoomerang", "PreconditionedZigZag", "PreconditionedBPS"))
   grid_like_algorithms <- "GridThinningStrategy"
@@ -134,8 +133,8 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
     if (!algorithm %in% grid_like_algorithms)
       cli::cli_abort("{.val AdaptiveBoomerang} requires a grid-like algorithm.")
     if (t_warmup == 0 && !isTRUE(allow_zero_adaptive_warmup)) {
-      t_warmup <- (T - t0) / 5
-      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of sampling time) for {.val AdaptiveBoomerang}.")
+      t_warmup <- T / 5
+      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of {.arg T}) for {.val AdaptiveBoomerang}.")
     }
   }
 
@@ -144,8 +143,8 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
     if (!algorithm %in% grid_like_algorithms)
       cli::cli_abort("{.val {flow}} requires a grid-like algorithm.")
     if (t_warmup == 0 && !isTRUE(allow_zero_adaptive_warmup)) {
-      t_warmup <- (T - t0) / 5
-      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of sampling time) for {.val {flow}}.")
+      t_warmup <- T / 5
+      cli::cli_inform("Setting {.arg t_warmup} to {t_warmup} (20% of {.arg T}) for {.val {flow}}.")
     }
   }
 
@@ -209,6 +208,12 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
     cli::cli_abort("Argument {.arg slab_prior} requires {.arg sticky} to be {.code TRUE}.")
   }
   if (sticky) {
+    if (!is.null(release_rates)) {
+      release_rates <- .validate_release_rates(release_rates)
+      if (length(release_rates) != d) cli::cli_abort("{.arg kappa} must have length {d}.")
+      if (!is.null(model_prior) || !is.null(parameter_prior) || !is.null(slab_prior))
+        cli::cli_abort("Direct release rates cannot be combined with prior specifications.")
+    }
     if (!is.null(parameter_prior) && !is.null(slab_prior)) {
       cli::cli_abort("Use either legacy {.arg parameter_prior} or dependent {.arg slab_prior}, not both.")
     }
@@ -224,14 +229,22 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
         }
         can_stick <- rep(FALSE, d)
         can_stick[coef_idx] <- TRUE
+        can_stick[.slab_fixed_included(slab_prior, d, can_stick, unc_names, model_prior)] <- FALSE
+      } else if (!is.null(release_rates)) {
+        can_stick <- is.finite(release_rates)
+      } else if (infer_sticky_mask) {
+        can_stick <- if (is.bernoulli(model_prior) && length(model_prior$prob) %in% c(1L, d))
+          rep(model_prior$prob, length.out = d) != 1 else rep(TRUE, d)
       } else {
         can_stick <- rep(FALSE, d)
       }
     } else {
       validate_type(can_stick, type = "logical", n = d)
     }
+    if (!is.null(release_rates) && any(can_stick & is.infinite(release_rates)))
+      cli::cli_abort("Infinite {.arg kappa} requires a non-stickable coordinate.")
 
-    if (is.null(model_prior) || !is.model_prior(model_prior)) {
+    if (is.null(release_rates) && (is.null(model_prior) || !is.model_prior(model_prior))) {
       cli::cli_abort("Argument {.arg model_prior} must be provided when {.arg sticky} is {.code TRUE}.")
     } else if (is.bernoulli(model_prior)) {
       if (is.null(slab_prior) && length(model_prior$prob) == 1) {
@@ -246,12 +259,17 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
       }
     }
 
-    if (is.null(slab_prior)) {
-      if (is.null(parameter_prior))
+    if (is.null(release_rates) && is.null(slab_prior)) {
+      if (is.null(parameter_prior)) {
+        if (infer_sticky_mask)
+          cli::cli_abort("Prior-based {.fn sticky} requires {.arg slab_density_at_zero} for manual or Stan sampling.")
         cli::cli_abort("Argument {.arg parameter_prior} must be provided for legacy sticky sampling. Use {.arg slab_prior} for the dependent aggregate sticky path.")
+      }
 
+      if (infer_sticky_mask && length(parameter_prior) == 1L)
+        parameter_prior <- rep(as.numeric(parameter_prior), d)
       validate_type(parameter_prior, type = "double", n = d, positive = TRUE)
-    } else {
+    } else if (!is.null(slab_prior)) {
       if (algorithm != "GridThinningStrategy") {
         cli::cli_abort("Dependent {.arg slab_prior} sticky sampling currently requires {.val GridThinningStrategy}.")
       }
@@ -274,7 +292,7 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
     flow_mean = flow_mean, flow_cov = flow_cov, c0 = c0,
     x0 = x0, theta0 = theta0, show_progress = show_progress,
     sticky = sticky, can_stick = can_stick, model_prior = model_prior, parameter_prior = parameter_prior,
-    slab_prior = slab_prior,
+    slab_prior = slab_prior, release_rates = release_rates,
     grid_n = grid_n, grid_t_max = grid_t_max,
     grid_bound = grid_bound,
     grid_curvature_bound = grid_curvature_bound,
@@ -318,6 +336,25 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
   idx
 }
 
+# Coordinates with inclusion probability one are part of the coherent slab
+# but cannot freeze. Keep the slab's coefficient order when resolving odds.
+.slab_fixed_included <- function(slab_prior, d, can_stick, unc_names, model_prior) {
+  if (!is.bernoulli(model_prior)) return(integer())
+  idx <- .slab_coef_indices(slab_prior, d, unc_names = unc_names)
+  if (is.null(idx)) idx <- which(can_stick)
+  p <- model_prior$prob
+  prob <- if (length(p) == 1L) {
+    rep(p, length(idx))
+  } else if (length(p) == length(idx)) {
+    p
+  } else if (length(p) == d) {
+    p[idx]
+  } else {
+    cli::cli_abort("Bernoulli {.arg prob} must have length 1, the slab dimension ({length(idx)}), or {.arg d} ({d}).")
+  }
+  idx[prob == 1]
+}
+
 .validate_slab_prior_dimensions <- function(slab_prior, d, can_stick, unc_names = NULL, model_prior = NULL) {
   if (is.null(slab_prior)) return(invisible(TRUE))
   coef_idx <- .slab_coef_indices(slab_prior, d, unc_names = unc_names)
@@ -325,9 +362,12 @@ validate_pdmp_params <- function(d, flow, algorithm, T, t0 = 0.0, t_warmup = 0.0
   if (p == 0L) {
     cli::cli_abort("Dependent {.arg slab_prior} requires at least one stickable coefficient.")
   }
-  if (!is.null(coef_idx) && !all(can_stick[coef_idx])) {
-    cli::cli_abort("Explicit slab {.arg coef} must be a subset of coordinates enabled by {.arg can_stick}.")
+  if (!is.null(coef_idx) && !all(which(can_stick) %in% coef_idx)) {
+    cli::cli_abort("Coordinates enabled by {.arg can_stick} must be a subset of explicit slab {.arg coef}.")
   }
+  fixed_included <- .slab_fixed_included(slab_prior, d, can_stick, unc_names, model_prior)
+  if (any(can_stick[fixed_included]))
+    cli::cli_abort("A coefficient with prior inclusion probability one cannot stick.")
   if (slab_prior$type == "dense_gaussian") {
     if (length(slab_prior$mean) != p) {
       cli::cli_abort("Length of {.arg mean} must match the number of slab coefficients.")
@@ -488,98 +528,8 @@ validate_support_boundary_control <- function(support_boundary) {
 }
 
 
-#' PDMP Sampling
-#'
-#' Performs Piecewise Deterministic Markov Process (PDMP) sampling using the
-#' PDMPSamplers.jl Julia package.
-#'
-#' @param f Function that computes the NEGATIVE gradient. Should take a numeric vector
-#'   and return a numeric vector of the same length.
-#' @param d Integer, dimension of the problem.
-#' @param flow Character string specifying the flow type. One of "ZigZag",
-#'   "BouncyParticle", "Boomerang", "AdaptiveBoomerang", "PreconditionedZigZag",
-#'   or "PreconditionedBPS".
-#'   The `"AdaptiveBoomerang"` flow learns its reference (mean and precision)
-#'   during warmup and requires a grid-like algorithm. It is supported with
-#'   dependent slabs when `GridThinningStrategy` is selected; provide positive
-#'   `t_warmup`, or let the sampler choose its 20% default.
-#'   The `"PreconditionedZigZag"` and `"PreconditionedBPS"` flows learn a
-#'   diagonal preconditioner during warmup and also require
-#'   a grid-like algorithm.
-#' @param algorithm Character string specifying the algorithm. One of
-#'   "ThinningStrategy", "GridThinningStrategy", or "RootsPoissonStrategy".
-#' @param T Numeric, total sampling time (default: 50000).
-#' @param t0 Numeric, initial time (default: 0.0).
-#' @param t_warmup Numeric, warmup time (default: 0.0). Events during warmup are discarded.
-#' @param flow_mean Numeric vector of length d, mean vector for the flow (default: zero vector).
-#' @param flow_cov Numeric matrix of size d x d, covariance matrix for the flow (default: identity matrix).
-#' @param c0 Numeric, bound parameter (default: 1e-2).
-#' @param x0 Numeric vector of length d, initial position (default: random normal).
-#' @param theta0 Numeric vector of length d, initial velocity (default: random based on the flow).
-#' @param hessian Function that returns the negative Hessian matrix of size d x d (default: NULL).
-#'   Only used with GridThinningStrategy to compute the Hessian-vector product.
-#' @param sticky Logical, whether to use sticky sampling (default: FALSE).
-#' @param can_stick Logical vector of length d, which coordinates can stick (default: all FALSE).
-#' @param model_prior Prior distribution object for model selection:
-#'   \code{bernoulli()} or \code{betabernoulli()}.
-#' @param parameter_prior Numeric vector of length d, prior parameters for sticky sampling (default: NULL).
-#' @param slab_prior Optional dependent slab prior created by
-#'   \code{dense_gaussian_slab()}, \code{exchangeable_gaussian_slab()},
-#'   or \code{loglinear_gaussian_scale_slab()}. Mutually exclusive with
-#'   \code{parameter_prior}. The full target supplied through \code{f} must
-#'   contain the complete coherent slab represented by \code{slab_prior}; the
-#'   package replaces that slab by its active-face restriction internally.
-#' @param grid_n Integer, number of grid points for GridThinningStrategy (default: 30).
-#' @param grid_t_max Numeric, maximum time for grid in GridThinningStrategy (default: 2.0).
-#' @param grid_bound Character string selecting the GridThinning proposal
-#'   envelope. \code{"value_quadratic"} (default) bounds each grid cell by
-#'   the larger endpoint rate plus \code{grid_curvature_bound * h^2 / 8};
-#'   without \code{grid_curvature_bound} the cells use the ordinary
-#'   GridThinning construction. \code{"constant"} always uses the ordinary
-#'   construction.
-#' @param grid_curvature_bound Optional nonnegative bound on the curvature of
-#'   the event rate over a grid cell, used by \code{grid_bound =
-#'   "value_quadratic"}. Too small a value invalidates the envelope.
-#' @param show_progress Logical, whether to show progress bar (default: TRUE).
-#' @param n_chains Integer, number of chains to run (default: 1).
-#' @param threaded Logical, whether to run chains in parallel (default: FALSE).
-#' @param seed NULL (default) or a non-negative integer seed. The seed controls
-#'   Julia's sampler RNG and any generated default initial position when
-#'   \code{x0 = NULL}.
-#' @param adaptive_scheme Character string, adaptation scheme for AdaptiveBoomerang.
-#'   One of "diagonal" (default, O(d) per update) or "fullrank" (O(d^3) per update,
-#'   better for correlated targets). Ignored for other flow types. With sticky
-#'   sampling, "fullrank" releases frozen coordinates with the experimental
-#'   boundary-proposal law; "diagonal" uses the stored-velocity law.
-#' @param materialize Logical. If \code{TRUE} (default), the chain skeleton is
-#'   immediately extracted from Julia into R so that \code{saveRDS()} /
-#'   \code{readRDS()} work without any extra steps. Set to \code{FALSE} to skip
-#'   the extraction and keep only the live Julia reference.
-#'   This can save time and memory if you don't need to save the result or if you plan to call \code{materialize()} manually later.
-#' @param control Additional call-local settings from \code{\link{sampler_control}}.
-#' @param online_summaries \code{NULL} (default) or options from
-#'   \code{online_summary_options()}. Requires \code{trace_storage = "streaming"};
-#'   the summaries are read with \code{read_online_summaries()}.
-#' @param support_boundary A list created by \code{support_boundary_control()} that
-#'   controls support-boundary diagnostics and heuristic event/refresh recovery.
-#' @param refresh_rate Refreshment rate of the \code{"BouncyParticle"} and
-#'   \code{"PreconditionedBPS"} flows (default 1). Ignored by the other flows.
-#' @param trace_storage \code{"dense"} (default) keeps the event trace in
-#'   memory. \code{"streaming"} writes it in chunks to
-#'   \code{streaming_trace_directory}, so memory use does not grow with the
-#'   number of events; it is required for \code{online_summaries}.
-#' @param streaming_trace_directory Directory for the streamed trace. Required
-#'   when \code{trace_storage = "streaming"}, ignored otherwise.
-#' @param streaming_trace_buffer_events Number of events buffered in memory
-#'   before a chunk is written (default 4096). Used only with
-#'   \code{trace_storage = "streaming"}.
-#'
-#' @return A \code{pdmp_result} object. Use \code{mean}, \code{var},
-#'   \code{quantile}, etc. for continuous-time estimators, or
-#'   \code{discretize} to obtain a sample matrix.
-#'
-#' @export
-pdmp_sample <- function(f, d,
+# Internal manual-gradient bridge. Public calls pass model and sampler specifications.
+.pdmp_sample_manual <- function(f, d,
                         flow = c("ZigZag", "BouncyParticle", "Boomerang", "AdaptiveBoomerang", "PreconditionedZigZag", "PreconditionedBPS"),
                         algorithm = c("ThinningStrategy", "GridThinningStrategy",
                                       "RootsPoissonStrategy"),
@@ -602,8 +552,10 @@ pdmp_sample <- function(f, d,
                         streaming_trace_buffer_events = 4096L,
                         online_summaries = NULL,
                         support_boundary = support_boundary_control(),
-                        control = sampler_control()) {
+                        control = sampler_control(), ...) {
 
+  unused <- match.call(expand.dots = FALSE)$...
+  if (length(unused)) cli::cli_abort("Unused sampler arguments: {.val {names(unused)}}.")
   # Validate function argument (fail fast before Julia setup)
   if (!rlang::is_function(f)) {
     cli::cli_abort(c(
@@ -615,6 +567,10 @@ pdmp_sample <- function(f, d,
   # Use common validation function
   trace_storage <- match.arg(trace_storage)
   control <- .validate_sampler_control(control)
+  curvature_backend <- "auto"
+  release_rates <- NULL
+  infer_sticky_mask <- FALSE
+  list2env(.resolve_sampler_specs(flow, algorithm, control, names(match.call()), "manual", d = d), environment())
   .validate_online_summaries(online_summaries, trace_storage)
   streaming_trace_buffer_events <- .validate_streaming_storage(
     trace_storage, streaming_trace_directory, streaming_trace_buffer_events)
@@ -623,7 +579,9 @@ pdmp_sample <- function(f, d,
                                 sticky, can_stick, model_prior, parameter_prior, slab_prior,
                                 grid_n, grid_t_max, grid_bound, grid_curvature_bound,
                                 n_chains, threaded, seed,
-                                adaptive_scheme = adaptive_scheme)
+                                adaptive_scheme = adaptive_scheme, release_rates = release_rates,
+                                infer_sticky_mask = infer_sticky_mask)
+  params$curvature_backend <- curvature_backend
 
   # Test the function with a sample input
   tryCatch({
@@ -689,6 +647,7 @@ pdmp_sample <- function(f, d,
   result <- .pdmpsamplers_julia_eval("PDMPSamplersRBridge.r_pdmp_custom(
     grad!, d, x0, flow, algorithm, flow_mean, flow_cov;
     c0 = c0, grid_n = grid_n, grid_t_max = grid_t_max,
+    curvature_backend = curvature_backend,
     grid_bound = grid_bound,
     grid_curvature_bound = grid_curvature_bound,
     t0 = t0, T = T, t_warmup = t_warmup,
@@ -696,7 +655,7 @@ pdmp_sample <- function(f, d,
     theta0 = theta0, refresh_rate = refresh_rate,
     sticky = sticky, can_stick = can_stick,
     model_prior = model_prior, parameter_prior = parameter_prior,
-    slab_prior = slab_prior,
+    slab_prior = slab_prior, release_rates = release_rates,
     show_progress = show_progress, n_chains = n_chains, threaded = threaded,
     seed = seed,
     adaptive_scheme = adaptive_scheme,
@@ -724,89 +683,8 @@ pdmp_sample <- function(f, d,
 
 }
 
-#' PDMP Sampling from Stan Model
-#'
-#' Performs Piecewise Deterministic Markov Process (PDMP) sampling from a Stan model
-#' using the PDMPSamplers.jl Julia package with BridgeStan integration.
-#'
-#' The gradient and Hessian-vector product are automatically derived from the Stan model
-#' via the BridgeStan extension of PDMPSamplers.jl. This means you do not need to provide
-#' a separate gradient or Hessian function.
-#'
-#' @param path_to_stanmodel Character, path to a Stan model file (.stan) or a
-#'   compiled Stan model (.so/.dll/.dylib). If a .stan file is provided,
-#'   BridgeStan will compile it automatically.
-#' @param standata Either a character path to the Stan data file (JSON format),
-#'   or a named list that will be written to a temporary JSON file via
-#'   [write_stan_json()].
-#' @param curvature_backend Character string selecting directional curvature:
-#'   `"exact"` or `"finite_difference"`. Custom-Stan subsampling has no
-#'   deterministic exact HVP unless using the analytic dependent OMRF provider.
-#'   Finite differences use
-#'   shifted exact gradients but approximate their directional derivative and
-#'   therefore have step-size and truncation error. `NULL` selects exact
-#'   curvature for full gradients and finite differences for subsampling,
-#'   except that analytic dependent OMRF always uses its exact composed HVP.
-#' @param subsampling Optional exact subsampling custom-Stan specification
-#'   created by [stan_subsampling()]. The selected Stan branch must add
-#'   the unscaled sum of the installed observations; Julia applies `N / m`.
-#' @param theta0 Optional initial velocity forwarded to both full-gradient and
-#'   custom-Stan subsampling initialization.
-#' @param free0,stored_velocity0 Optional sticky state to continue a previous
-#'   run: \code{free0} is the logical mask of free coordinates and
-#'   \code{stored_velocity0} the stored velocities of the frozen ones. Both
-#'   must be supplied together, with length equal to the number of
-#'   parameters, and require \code{sticky = TRUE}.
-#' @param subsampling_diagnostic_window Width, in sampling time, of the windows
-#'   over which the OMRF anchor manager records retained-phase subsampling
-#'   diagnostics. The default 0 disables them.
-#' @param subsampling_anchor_updates Number of prepared OMRF anchors added from
-#'   continuous-time warmup means.
-#' @param subsampling_use_anchor_bank Retain prepared OMRF anchors and select
-#'   the nearest entry at event boundaries. If false, updates replace the
-#'   active anchor.
-#' @param subsampling_anchor_bank_capacity Maximum prepared OMRF anchors kept
-#'   per chain.
-#' @param subsampling_anchor_selection_policy Research anchor-bank policy.
-#'   `"adaptive"` preserves the existing event-history/envelope policy;
-#'   `"position"` selects one frozen finite bank source by weighted position
-#'   and supports linear Zig--Zag/BPS and harmonic Boomerang flows.
-#' @param subsampling_position_anchor_bank_spec Optional version-1 mathematical
-#'   position-bank specification saved on a previous result. Restoration
-#'   rebuilds prepared provider quantities from its ordered positions and
-#'   frozen distance scales; it requires zero warmup and matching dataset,
-#'   parameter-order, and envelope/grouping identities.
-#' @param subsampling_main_anchor_refresh_distance Positive Euclidean distance
-#'   from the nearest prepared anchor that triggers a new exact OMRF anchor
-#'   during main sampling. The default `Inf` disables main-phase preparation.
-#' @param subsampling_require_no_main_full_data If `TRUE`, fail the run when
-#'   retained sampling performs any full-gradient evaluation, prepares an
-#'   anchor, or traverses every OMRF person-node conditional in native Julia.
-#'   Setup and warmup work are allowed. This is intended as a hard benchmark
-#'   invariant for frozen-control-variate and direct-clock experiments.
-#' @param warmup_adaptation_interval Nonnegative time between dynamics
-#'   adaptation attempts during warmup. `NULL` uses ten equally spaced warmup
-#'   windows (`t_warmup / 10`); zero attempts adaptation at every event. The
-#'   same interval is used by full-gradient and subsampling runs.
-#' @param boomerang_variance_floor_fraction Nonnegative opt-in research
-#'   safeguard for adaptive diagonal Boomerang flows. At every adaptation
-#'   update, named `global_scale` and `node_scale.*` coordinates retain at
-#'   least this fraction of their preadaptation variance. Zero (the default)
-#'   disables the safeguard.
-#' @param flow_specification Role of an explicitly supplied `flow_mean` or
-#'   `flow_cov`. `"initial"` permits legitimate warmup adaptation and records
-#'   every chain's retained flow. `"frozen"` requires every retained chain to
-#'   match the request and fails closed otherwise. `"auto"` uses `"initial"`
-#'   when `t_warmup > 0` and `"frozen"` otherwise.
-#' @inheritParams pdmp_sample
-#'
-#' @return A \code{pdmp_result} object. Use \code{mean}, \code{var},
-#'   \code{quantile}, etc. for continuous-time estimators, or
-#'   \code{discretize} to obtain a sample matrix.
-#'
-#' @param compile_options Settings from \code{\link{stan_compile_options}}.
-#' @export
-pdmp_sample_from_stanmodel <- function(path_to_stanmodel, standata,
+# Internal Stan bridge. Public model specifications own the Stan data and compilation options.
+.pdmp_sample_stan <- function(path_to_stanmodel, standata,
                         subsampling = NULL,
                         subsampling_anchor_updates = 0L,
                         subsampling_use_anchor_bank = FALSE,
@@ -846,6 +724,9 @@ pdmp_sample_from_stanmodel <- function(path_to_stanmodel, standata,
                         compile_options = stan_compile_options()) {
 
   control <- .validate_sampler_control(control)
+  release_rates <- NULL
+  infer_sticky_mask <- FALSE
+  list2env(.resolve_sampler_specs(flow, algorithm, control, names(match.call()), "stan"), environment())
   compile_options <- .validate_compile_options(compile_options)
   bridge_profile_enabled <- control$profile
   bridge_profile_started <- proc.time()[["elapsed"]]
@@ -1162,7 +1043,8 @@ pdmp_sample_from_stanmodel <- function(path_to_stanmodel, standata,
                                  grid_n, grid_t_max, grid_bound, grid_curvature_bound,
                                  n_chains, threaded, seed,
                                  adaptive_scheme = adaptive_scheme,
-                                 unc_names = unc_names,
+                                 unc_names = unc_names, release_rates = release_rates,
+                                 infer_sticky_mask = infer_sticky_mask,
                                  allow_zero_adaptive_warmup =
                                    !is.null(subsampling_position_anchor_bank_spec))
   if (!is.null(free0)) {
@@ -1337,7 +1219,7 @@ pdmp_sample_from_stanmodel <- function(path_to_stanmodel, standata,
       boomerang_variance_floor_fraction = boomerang_variance_floor_fraction,
       sticky = sticky, can_stick = can_stick,
       model_prior = model_prior, parameter_prior = parameter_prior,
-      slab_prior = slab_prior,
+      slab_prior = slab_prior, release_rates = release_rates,
       unc_names = _unc_names,
       show_progress = show_progress, n_chains = n_chains, threaded = threaded,
       seed = seed,
@@ -1370,7 +1252,7 @@ pdmp_sample_from_stanmodel <- function(path_to_stanmodel, standata,
       boomerang_variance_floor_fraction = boomerang_variance_floor_fraction,
       sticky = sticky, can_stick = can_stick,
       model_prior = model_prior, parameter_prior = parameter_prior,
-      slab_prior = slab_prior,
+      slab_prior = slab_prior, release_rates = release_rates,
       show_progress = show_progress, n_chains = n_chains,
       threaded = threaded, seed = seed,
       adaptive_scheme = adaptive_scheme,

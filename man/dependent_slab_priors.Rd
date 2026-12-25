@@ -44,9 +44,7 @@ A slab prior specification for the dependent aggregate sticky
   bridge.
 }
 \description{
-These constructors describe slab priors for the dependent aggregate sticky
-Julia path. They are intentionally distinct from the legacy \code{kappa} /
-\code{parameter_prior} sticky interface: \code{slab_prior} uses the new
-boundary-density convention in which outgoing boundary velocities are drawn
-by the aggregate sticky kernel.
+These constructors describe slab priors for \code{\link{aggregate_sticky}}.
+The aggregate sampler accounts for the slab distribution on the active
+coordinates and uses the release law appropriate to the chosen dynamics.
 }

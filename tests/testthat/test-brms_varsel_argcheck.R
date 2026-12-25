@@ -221,7 +221,7 @@ test_that("brm_pdmp sticky validation uses formula-aware support checks", {
   )
 
   expect_error(
-    PDMPSamplersR::brm_pdmp(
+    PDMPSamplersR:::.brm_pdmp(
       y ~ f,
       data = df,
       sticky = TRUE,
@@ -268,7 +268,7 @@ test_that("brm_pdmp accepts dependent-slab AdaptiveBoomerang before Julia setup"
     .package = "PDMPSamplersR"
   )
 
-  expect_error(PDMPSamplersR::brm_pdmp(
+  expect_error(PDMPSamplersR:::.brm_pdmp(
     y ~ x, data = df, flow = "AdaptiveBoomerang",
     algorithm = "GridThinningStrategy", T = 2, t_warmup = 0.5,
     sticky = TRUE, can_stick = c(x = TRUE),
@@ -622,7 +622,7 @@ test_that("brms resolves automatic warmup after eligibility and geometry", {
     family <- brms::bernoulli(if (mode == "ineligible") "probit" else "logit")
     for (flow in c("ZigZag", "AdaptiveBoomerang", "PreconditionedBPS")) {
       for (requested in c(0, 0.3)) {
-        expect_error(suppressMessages(brm_pdmp(y ~ x, data, family,
+        expect_error(suppressMessages(PDMPSamplersR:::.brm_pdmp(y ~ x, data, family,
           flow = flow, T = 10, t_warmup = requested, subsample_size = 5L,
           show_progress = FALSE)), "CAPTURED_SAMPLING_CALL")
         expected <- if (requested > 0) requested else

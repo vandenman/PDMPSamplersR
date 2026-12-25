@@ -4,12 +4,13 @@
 \alias{cor.pdmp_result}
 \title{Continuous-time correlation of PDMP trace}
 \usage{
-\method{cor}{pdmp_result}(x, chain = 1L, ...)
+\method{cor}{pdmp_result}(x, chain = NULL, ...)
 }
 \arguments{
 \item{x}{A \code{pdmp_result} object.}
 
-\item{chain}{Integer, which chain to use (default: 1).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 
 \item{...}{Ignored.}
 }

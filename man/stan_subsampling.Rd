@@ -20,7 +20,15 @@ stan_subsampling(
   subsample_size,
   prior_standata,
   residual_envelope,
-  anchor = NULL
+  anchor = NULL,
+  n_anchor_updates = 0L,
+  use_anchor_bank = FALSE,
+  bank_capacity = 8L,
+  anchor_selection_policy = c("adaptive", "position"),
+  position_anchor_bank_spec = NULL,
+  main_anchor_refresh_distance = Inf,
+  require_no_main_full_data = FALSE,
+  diagnostic_window = 0
 )
 
 omrf_residual_envelope(
@@ -52,10 +60,30 @@ stan_parameter_mapping(path_to_stanmodel, standata, parameters = NULL)
 
 \item{prior_standata}{Prior-only data list or JSON path for the same model.}
 
-\item{residual_envelope}{A certified object from [stan_residual_envelope()]
-or a recognized package provider such as [omrf_residual_envelope()].}
+\item{residual_envelope}{A certified object from \code{\link[=stan_residual_envelope]{stan_residual_envelope()}}
+or a recognized package provider such as \code{\link[=omrf_residual_envelope]{omrf_residual_envelope()}}.}
 
 \item{anchor}{Optional unconstrained anchor.}
+
+\item{n_anchor_updates}{Number of OMRF anchors prepared during warmup.}
+
+\item{use_anchor_bank}{Retain prepared anchors and select among them.}
+
+\item{bank_capacity}{Maximum number of retained anchors.}
+
+\item{anchor_selection_policy}{\code{"adaptive"} selects using event history and
+envelopes; \code{"position"} selects by position from a frozen bank.}
+
+\item{position_anchor_bank_spec}{A saved \code{\link[=position_anchor_bank]{position_anchor_bank()}} specification.
+Restoration requires zero warmup and a matching target.}
+
+\item{main_anchor_refresh_distance}{Positive distance for preparing a new
+anchor during retained sampling; \code{Inf} disables it.}
+
+\item{require_no_main_full_data}{Fail if retained sampling evaluates the full
+target gradient or prepares a new anchor.}
+
+\item{diagnostic_window}{Width of retained-phase diagnostic windows; zero disables them.}
 
 \item{X}{Integer person-by-node matrix encoded from zero.}
 

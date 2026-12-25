@@ -2,8 +2,8 @@ test_that("call-local control constructors validate settings", {
   expect_identical(sampler_control()$hcv_cache, TRUE)
   expect_null(sampler_control()$warmup_stop)
   expect_identical(sampler_control(warmup_stop = list())$warmup_stop, list())
-  expect_identical(sampler_control(grid_n_min = 3)$grid_n_min, 3L)
-  expect_error(sampler_control(grid_n_min = 0), "positive integer")
+  expect_identical(grid_thinning_strategy(N_min = 3)$grid_n_min, 3L)
+  expect_error(grid_thinning_strategy(N_min = 0), "positive")
   expect_error(sampler_control(profile = NA), "TRUE or FALSE")
   expect_error(sampler_control(warmup_stop = list(check_every = 0)), "Invalid warmup")
   expect_error(sampler_control(warmup_stop = list(typo = 1)), "named list")
@@ -36,7 +36,7 @@ test_that("online summary options do not leak between calls in one worker", {
       do.call(Sys.setenv, setNames(list(old[[name]]), name))
   }, add = TRUE)
   do.call(Sys.setenv, setNames(as.list(rep("invalid-ambient-setting", length(variables))), variables))
-  run <- function(path, online) pdmp_sample(function(x) x, d = 2,
+  run <- function(path, online) PDMPSamplersR:::.pdmp_sample_manual(function(x) x, d = 2,
     flow = "BouncyParticle", algorithm = "GridThinningStrategy", T = 0.4,
     t_warmup = 0.1, seed = 123, x0 = c(0.2, -0.1),
     trace_storage = "streaming", streaming_trace_directory = path,
@@ -67,11 +67,11 @@ test_that("Stan profiling and streaming controls apply to one call", {
   data <- list(N = 2L, mu = c(0, 0), sigma = diag(2))
   directory <- tempfile()
   on.exit(unlink(directory, recursive = TRUE), add = TRUE)
-  args <- list(path_to_stanmodel = model, standata = data,
-    flow = "BouncyParticle", algorithm = "GridThinningStrategy", T = 0.4,
+  args <- list(model = pdmp_model(model, data),
+    flow = bouncy_particle(), algorithm = grid_thinning_strategy(N = 30L, N_min = 2L), T = 0.4,
     t_warmup = 0.1, x0 = c(0.2, -0.1), seed = 44L, show_progress = FALSE)
-  fit <- do.call(pdmp_sample_from_stanmodel, c(args, list(
-    control = sampler_control(profile = TRUE, grid_n_min = 2L),
+  fit <- do.call(pdmp_sample, c(args, list(
+    control = sampler_control(profile = TRUE),
     trace_storage = "streaming", streaming_trace_directory = directory,
     online_summaries = online_summary_options(batches = 2L))))
   expect_equal(read_online_summaries(directory)$n_batches, 2)
@@ -79,6 +79,6 @@ test_that("Stan profiling and streaming controls apply to one call", {
   expect_true(is.list(profile))
   expect_true(all(c("julia_construction_seconds", "julia_sample_seconds") %in%
                     names(profile$julia_internal)))
-  ordinary <- do.call(pdmp_sample_from_stanmodel, args)
+  ordinary <- do.call(pdmp_sample, args)
   expect_null(attr(ordinary, "bridge_phase_profile"))
 })

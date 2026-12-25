@@ -69,12 +69,31 @@ stan_residual_envelope <- function(weights, growth_rates = NULL) {
 #' @param residual_envelope A certified object from [stan_residual_envelope()]
 #'   or a recognized package provider such as [omrf_residual_envelope()].
 #' @param anchor Optional unconstrained anchor.
+#' @param n_anchor_updates Number of OMRF anchors prepared during warmup.
+#' @param use_anchor_bank Retain prepared anchors and select among them.
+#' @param bank_capacity Maximum number of retained anchors.
+#' @param anchor_selection_policy `"adaptive"` selects using event history and
+#'   envelopes; `"position"` selects by position from a frozen bank.
+#' @param position_anchor_bank_spec A saved [position_anchor_bank()] specification.
+#'   Restoration requires zero warmup and a matching target.
+#' @param main_anchor_refresh_distance Positive distance for preparing a new
+#'   anchor during retained sampling; `Inf` disables it.
+#' @param require_no_main_full_data Fail if retained sampling evaluates the full
+#'   target gradient or prepares a new anchor.
+#' @param diagnostic_window Width of retained-phase diagnostic windows; zero disables them.
 #' @return A validated observation-subsampling specification.
+#' @md
 #' @rdname stan_subsampling
 #' @export
 stan_subsampling <- function(n_observations, subsample_size,
                                     prior_standata, residual_envelope,
-                                    anchor = NULL) {
+                                    anchor = NULL, n_anchor_updates = 0L,
+                                    use_anchor_bank = FALSE, bank_capacity = 8L,
+                                    anchor_selection_policy = c("adaptive", "position"),
+                                    position_anchor_bank_spec = NULL,
+                                    main_anchor_refresh_distance = Inf,
+                                    require_no_main_full_data = FALSE,
+                                    diagnostic_window = 0) {
   if (!rlang::is_integerish(n_observations, n = 1L, finite = TRUE) ||
       n_observations < 2L) {
     cli::cli_abort("Argument {.arg n_observations} must be an integer of at least 2.")
@@ -115,10 +134,40 @@ stan_subsampling <- function(n_observations, subsample_size,
     residual_envelope <- .attach_omrf_analytic_prior(
       residual_envelope, prior_standata, "prior_standata")
   }
+  n_anchor_updates <- cast_integer(n_anchor_updates, n = 1L)
+  validate_type(n_anchor_updates, "integer", n = 1L)
+  if (n_anchor_updates < 0L) cli::cli_abort("{.arg n_anchor_updates} must be nonnegative.")
+  bank_capacity <- cast_integer(bank_capacity, n = 1L)
+  validate_type(bank_capacity, "integer", n = 1L, positive = TRUE)
+  validate_type(use_anchor_bank, "logical", n = 1L)
+  validate_type(require_no_main_full_data, "logical", n = 1L)
+  anchor_selection_policy <- match.arg(anchor_selection_policy)
+  if (anchor_selection_policy == "position" && !use_anchor_bank)
+    cli::cli_abort("Position-based anchor selection requires {.arg use_anchor_bank = TRUE}.")
+  if (!is.null(position_anchor_bank_spec) && anchor_selection_policy != "position")
+    cli::cli_abort("{.arg position_anchor_bank_spec} requires position-based anchor selection.")
+  if (use_anchor_bank && n_anchor_updates == 0L && is.null(position_anchor_bank_spec))
+    cli::cli_abort("An anchor bank requires anchor updates or a saved bank specification.")
+  if (!is.numeric(main_anchor_refresh_distance) || length(main_anchor_refresh_distance) != 1L ||
+      is.na(main_anchor_refresh_distance) || main_anchor_refresh_distance <= 0)
+    cli::cli_abort("{.arg main_anchor_refresh_distance} must be positive or Inf.")
+  if (is.finite(main_anchor_refresh_distance) && !use_anchor_bank)
+    cli::cli_abort("Main-phase anchor refresh requires {.arg use_anchor_bank = TRUE}.")
+  .validate_nonnegative_scalar(diagnostic_window, "diagnostic_window")
+  if (n_anchor_updates > 0L && !inherits(residual_envelope, "omrf_residual_envelope"))
+    cli::cli_abort("Anchor updates currently require an analytic OMRF residual envelope.")
+  settings <- list(subsampling_anchor_updates = n_anchor_updates,
+                   subsampling_use_anchor_bank = use_anchor_bank,
+                   subsampling_anchor_bank_capacity = bank_capacity,
+                   subsampling_anchor_selection_policy = anchor_selection_policy,
+                   subsampling_position_anchor_bank_spec = position_anchor_bank_spec,
+                   subsampling_main_anchor_refresh_distance = main_anchor_refresh_distance,
+                   subsampling_require_no_main_full_data = require_no_main_full_data,
+                   subsampling_diagnostic_window = diagnostic_window)
   structure(list(
     n_observations = n_observations, subsample_size = subsample_size,
     prior_standata = prior_standata, residual_envelope = residual_envelope,
-    anchor = if (is.null(anchor)) NULL else as.numeric(anchor)
+    anchor = if (is.null(anchor)) NULL else as.numeric(anchor), settings = settings
   ), class = "stan_subsampling")
 }
 

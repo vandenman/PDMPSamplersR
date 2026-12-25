@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="canonical" href="https://vandenman.github.io/PDMPSamplers.jl/dev/getting-started">
+  <title>PDMPSamplersR documentation has moved</title>
+  <script>
+    const base = "https://vandenman.github.io/PDMPSamplers.jl/dev";
+    const guide = base + "/getting-started";
+    const reference = base + "/r/reference";
+    const articles = {
+      "stan-examples": "getting-started",
+      "riclpm-dependent-slab": "variable-selection",
+      "omrf-custom-stan-subsampling": "subsampling"
+    };
+    const article = window.location.pathname.match(/\/articles\/([^/]+)\.html$/);
+    const match = window.location.pathname.match(/\/reference\/([^/]+)\.html$/);
+    if (article && Object.prototype.hasOwnProperty.call(articles, article[1])) {
+      window.location.replace(base + "/" + articles[article[1]]);
+    } else if (match && match[1] === "index") {
+      window.location.replace(reference);
+    } else if (match) {
+      const target = base + "/r-api/reference/" + match[1] + ".html";
+      fetch(target, { method: "HEAD" })
+        .then(response => window.location.replace(response.ok ? target : reference))
+        .catch(() => window.location.replace(reference));
+    } else {
+      window.location.replace(guide);
+    }
+  </script>
+</head>
+<body>
+  <p>The R documentation is now part of the
+    <a href="https://vandenman.github.io/PDMPSamplers.jl/dev/getting-started">shared PDMPSamplers site</a>.</p>
+</body>
+</html>

@@ -79,8 +79,8 @@ test_that("mean, var, sd produce correct-length output", {
 
   d <- 3
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
 
   m <- mean(result)
   expect_length(m, d)
@@ -100,8 +100,8 @@ test_that("cov and cor produce correct-dimension output", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
 
   C <- cov(result)
   expect_equal(dim(C), c(d, d))
@@ -117,8 +117,8 @@ test_that("quantile and median return correct types", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
 
   q <- quantile(result, 0.5)
   expect_length(q, d)
@@ -132,8 +132,8 @@ test_that("joint quantiles equal repeated scalar quantiles", {
 
   d <- 3
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
 
   probs <- c(0.1, 0.5, 0.9)
   joint <- quantile(result, probs)
@@ -154,8 +154,8 @@ test_that("ess returns positive values", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 2000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 2000,
+    show_progress = FALSE)
 
   e <- ess(result)
   expect_length(e, d)
@@ -167,8 +167,8 @@ test_that("cdf returns value in [0, 1]", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
 
   p <- cdf(result, 0.0, coordinate = 1L)
   expect_true(is.numeric(p))
@@ -180,8 +180,8 @@ test_that("inclusion_probs returns correct-length output", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 1000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 1000,
+    show_progress = FALSE)
 
   ip <- inclusion_probs(result)
   expect_length(ip, d)
@@ -196,8 +196,8 @@ test_that("mean with lower_transform produces positive values", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 2000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 2000,
+    show_progress = FALSE)
 
   transforms <- list(lower_transform(0), lower_transform(0))
   m <- mean(result, transforms = transforms)
@@ -211,8 +211,8 @@ test_that("mean with identity_transform matches unconstrained mean", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 2000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 2000,
+    show_progress = FALSE)
 
   transforms <- list(identity_transform(), identity_transform())
   m_identity <- mean(result, transforms = transforms)
@@ -225,8 +225,8 @@ test_that("var with transforms returns non-negative values", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 2000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 2000,
+    show_progress = FALSE)
 
   transforms <- list(lower_transform(0), double_transform(0, 1))
   v <- var(result, transforms = transforms)
@@ -239,8 +239,8 @@ test_that("quantile with transforms respects monotonicity", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 2000,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 2000,
+    show_progress = FALSE)
 
   transforms <- list(lower_transform(0), lower_transform(0))
   q25 <- quantile(result, 0.25, transforms = transforms, coordinate = 1L)
@@ -257,8 +257,7 @@ test_that("discretize with explicit dt works", {
 
   d <- 2
   neg_grad <- function(x) x
-  result <- pdmp_sample(neg_grad, d = d, flow = "ZigZag", T = 500,
-                        show_progress = FALSE)
+  result <- pdmp_sample(pdmp_model(d, neg_grad), zigzag(), thinning_strategy(), T = 500, show_progress = FALSE)
 
   samples <- discretize(result, dt = 1.0)
   expect_true(is.matrix(samples))

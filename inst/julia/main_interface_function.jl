@@ -48,8 +48,8 @@ const _WORKER_STATE_ROOTS = (
     :_path_to_prior_stan_data_full, :_n_chains, :_curvature_backend,
     :flow, :algorithm, :x0, :theta0, :free0, :stored_velocity0,
     :flow_cov, :flow_mean, :c0, :grid_n, :grid_t_max,
-    :grid_bound, :grid_curvature_bound, :t0, :T, :t_warmup, :f, :hessian_f, :hessian, :sticky, :can_stick, :model_prior,
-    :parameter_prior, :slab_prior, :show_progress, :seed, :adaptive_scheme,
+    :grid_bound, :grid_curvature_bound, :curvature_backend, :t0, :T, :t_warmup, :f, :hessian_f, :hessian, :sticky, :can_stick, :model_prior,
+    :parameter_prior, :release_rates, :slab_prior, :show_progress, :seed, :adaptive_scheme,
     :control, :online_summaries, :refresh_rate, :unc_names, :_unc_names, :subsampling_anchor_updates,
     :subsampling_use_anchor_bank,
     :subsampling_anchor_bank_capacity, :subsampling_main_anchor_refresh_distance,
@@ -95,19 +95,33 @@ _subsampling_float_vector(values) = collect(Float64, vec(values))
 
 function build_flow(flow_type::String, prec::AbstractMatrix{Float64}, flow_mean::AbstractVector{Float64};
                     adaptive_scheme::String="diagonal", refresh_rate::Float64=1.0, control=nothing)
+    size(prec) == (length(flow_mean), length(flow_mean)) ||
+        throw(DimensionMismatch("flow precision and mean dimensions disagree"))
+    expected_d = _control_value(control, :object_flow_dimension, nothing)
+    isnothing(expected_d) || Int(expected_d) == length(flow_mean) ||
+        throw(DimensionMismatch("flow dimension does not match model dimension"))
+    object_rate = _control_value(control, :object_refresh_rate, nothing)
+    rate = isnothing(object_rate) ? refresh_rate : Float64(object_rate)
     if flow_type == "ZigZag"
         return ZigZag(prec, flow_mean)
     elseif flow_type == "BouncyParticle"
-        return BouncyParticle(prec, flow_mean, refresh_rate)
+        return BouncyParticle(prec, flow_mean, rate)
     elseif flow_type == "Boomerang"
-        return Boomerang(prec, flow_mean)
+        return isnothing(object_rate) ? Boomerang(prec, flow_mean) : Boomerang(prec, flow_mean, rate)
     elseif flow_type == "AdaptiveBoomerang"
         λref = Float64(_control_value(control, :adaptive_boomerang_refresh_rate, 0.1))
         # `flow_mean` and `prec` are an initial adaptive specification, not a
         # promise that warmup leaves the flow unchanged.  Starting from the
         # supplied values is nevertheless essential for honest provenance and
         # for reproducible adaptive initialization.
-        return AdaptiveBoomerang(prec, flow_mean; λref=λref)
+        object_scheme = _control_value(control, :object_adaptive_scheme, nothing)
+        if object_scheme == "fullrank" || (isnothing(object_scheme) && adaptive_scheme == "fullrank")
+            prec = Symmetric(Matrix(prec))
+        elseif object_scheme == "diagonal"
+            isdiag(prec) || throw(ArgumentError("diagonal adaptation requires diagonal initial covariance"))
+            prec = Diagonal(diag(prec))
+        end
+        return AdaptiveBoomerang(prec, flow_mean; λref=isnothing(object_rate) ? λref : rate)
     elseif flow_type == "PreconditionedZigZag"
         scale = prec isa Diagonal ? inv.(sqrt.(prec.diag)) :
             ones(Float64, length(flow_mean))
@@ -115,14 +129,14 @@ function build_flow(flow_type::String, prec::AbstractMatrix{Float64}, flow_mean:
     elseif flow_type == "PreconditionedBPS"
         scale = prec isa Diagonal ? inv.(sqrt.(prec.diag)) :
             ones(Float64, length(flow_mean))
-        return PreconditionedBPS(prec, flow_mean; refresh_rate, scale)
+        return PreconditionedBPS(prec, flow_mean; refresh_rate=rate, scale)
     elseif flow_type == "DensePreconditionedZigZag"
         flow = DensePreconditionedZigZag(prec, flow_mean)
         set_dense_preconditioner!(flow.metric,
             cholesky(inv(Symmetric(prec))).L)
         return flow
     elseif flow_type == "DensePreconditionedBPS"
-        flow = DensePreconditionedBPS(prec, flow_mean)
+        flow = isnothing(object_rate) ? DensePreconditionedBPS(prec, flow_mean) : DensePreconditionedBPS(prec, flow_mean; refresh_rate=rate)
         set_dense_preconditioner!(flow.metric,
             cholesky(inv(Symmetric(prec))).L)
         return flow
@@ -143,10 +157,11 @@ function _build_sticky_target(base_model::PDMPModel, model_prior, slab_prior,
 end
 
 function _build_sticky_event_algorithm(alg0, sticky::Bool, model_prior,
-        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names_vec)
+        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names_vec; release_rates=nothing)
+    isnothing(release_rates) || isnothing(slab_prior) || throw(ArgumentError("direct release rates cannot be used with dependent slabs"))
     return isnothing(slab_prior) ?
         wrap_sticky(alg0, sticky, model_prior, parameter_prior_vec,
-            can_stick_vec) :
+            can_stick_vec; release_rates) :
         wrap_dependent_sticky(alg0, sticky, model_prior, slab_prior,
             can_stick_vec, flow, unc_names_vec)
 end
@@ -219,10 +234,12 @@ function build_algorithm(algorithm_type::String; control=nothing, c0::Float64, d
     end
 end
 
-function wrap_sticky(alg::PDMPSamplers.PoissonTimeStrategy, sticky::Bool, model_prior, parameter_prior, can_stick)
+function wrap_sticky(alg::PDMPSamplers.PoissonTimeStrategy, sticky::Bool, model_prior, parameter_prior, can_stick; release_rates=nothing)
     !sticky && return alg
 
-    if haskey(model_prior, :prob)
+    if !isnothing(release_rates)
+        κ = _as_float_vector(release_rates)
+    elseif haskey(model_prior, :prob)
         w = model_prior[:prob] ./ (1 .- model_prior[:prob])
         κ = w .* parameter_prior
     else
@@ -312,29 +329,23 @@ end
 
 function _coef_indices(slab_prior, unc_names::AbstractVector{<:AbstractString},
         can_stick::AbstractVector{Bool}, d::Integer)
+    length(can_stick) == d || throw(DimensionMismatch("can_stick length must match model dimension"))
     coef = _rget(slab_prior, :coef)
-    if isnothing(coef)
-        idx = findall(Bool.(can_stick))
-        isempty(idx) && throw(ArgumentError("slab_prior requires at least one stickable coefficient"))
-        return Int.(idx)
-    end
-    if coef isa AbstractString
+    idx = if isnothing(coef)
+        findall(can_stick)
+    elseif coef isa AbstractString || coef isa AbstractVector{<:AbstractString}
         isempty(unc_names) && throw(ArgumentError("character slab coef requires unconstrained parameter names"))
-        idx = _resolve_unc_spec(coef, unc_names, "slab coef")
-        any(i -> !can_stick[i], idx) && throw(ArgumentError("explicit slab coef must be a subset of can_stick coordinates"))
-        return idx
+        _resolve_unc_spec(coef, unc_names, "slab coef")
+    elseif coef isa Integer
+        [Int(coef)]
+    else
+        Int.(coef)
     end
-    if coef isa AbstractVector{<:AbstractString}
-        isempty(unc_names) && throw(ArgumentError("character slab coef requires unconstrained parameter names"))
-        idx = _resolve_unc_spec(coef, unc_names, "slab coef")
-        any(i -> !can_stick[i], idx) &&
-            throw(ArgumentError("explicit slab coef must be a subset of can_stick coordinates"))
-        return idx
-    end
-    idx = coef isa Integer ? [Int(coef)] : Int.(coef)
-    any(i -> i < 1 || i > d, idx) && throw(ArgumentError("integer slab coef indices must lie in 1:d"))
-    any(i -> !can_stick[i], idx) &&
-        throw(ArgumentError("explicit slab coef must be a subset of can_stick coordinates"))
+    isempty(idx) && throw(ArgumentError("slab_prior requires at least one slab coefficient"))
+    all(i -> 1 <= i <= d, idx) || throw(ArgumentError("slab coef indices must lie in 1:d"))
+    allunique(idx) || throw(ArgumentError("slab coef indices must be unique"))
+    all(i -> i in idx, findall(can_stick)) ||
+        throw(ArgumentError("can_stick coordinates must be a subset of explicit slab coef"))
     return idx
 end
 
@@ -429,7 +440,12 @@ function wrap_dependent_sticky(alg::PDMPSamplers.PoissonTimeStrategy, sticky::Bo
     isnothing(slab_prior) && throw(ArgumentError("wrap_dependent_sticky requires slab_prior"))
     d = length(can_stick)
     provider = build_slab_provider(slab_prior, unc_names, can_stick, d)
-    odds = build_model_prior_odds(model_prior, PDMPSamplers.beta_indices(provider), d)
+    indices = PDMPSamplers.beta_indices(provider)
+    odds = build_model_prior_odds(model_prior, indices, d)
+    if odds isa PDMPSamplers.BernoulliModelPrior
+        any(k -> can_stick[indices[k]] && isone(odds.prob[k]), eachindex(indices)) &&
+            throw(ArgumentError("a coefficient with prior inclusion probability one cannot stick"))
+    end
     clock = default_aggregate_unstick_clock(provider, odds, flow)
     return AggregateSticky(alg, clock, BitVector(can_stick))
 end
@@ -449,30 +465,30 @@ function _build_dependent_slab_model(
 end
 
 function _to_precision(flow_cov::AbstractMatrix{Float64}, d::Int)
+    size(flow_cov) == (d, d) || throw(DimensionMismatch("flow covariance must be $d by $d"))
     if isdiag(flow_cov)
-        diagonal = Vector{Float64}(undef, d)
-        @inbounds for i in 1:d
-            diagonal[i] = inv(flow_cov[i, i])
-        end
-        return Diagonal(diagonal)
+        diagonal = diag(flow_cov)
+        all(x -> isfinite(x) && x > 0, diagonal) ||
+            throw(ArgumentError("flow covariance diagonal must be finite and positive"))
+        return Diagonal(inv.(diagonal))
     end
     return inv(Symmetric(flow_cov))
 end
 
 function _as_flow_mean(flow_mean, d::Int)
-    if flow_mean isa Number
-        return [Float64(flow_mean)]
-    end
-    isempty(flow_mean) && return zeros(d)
-    return Vector{Float64}(flow_mean)
+    (isnothing(flow_mean) || (!(flow_mean isa Number) && isempty(flow_mean))) && return zeros(d)
+    mean = _as_float_vector(flow_mean)
+    length(mean) == d || throw(DimensionMismatch("flow mean must have length $d"))
+    all(isfinite, mean) || throw(ArgumentError("flow mean must be finite"))
+    return mean
 end
 
 function _as_flow_cov(flow_cov, d::Int)
-    if flow_cov isa Number
-        return reshape([Float64(flow_cov)], 1, 1)
-    end
-    isempty(flow_cov) && return Matrix{Float64}(I, d, d)
-    return Matrix{Float64}(flow_cov)
+    (isnothing(flow_cov) || (!(flow_cov isa Number) && isempty(flow_cov))) && return Matrix{Float64}(I, d, d)
+    cov = flow_cov isa Number ? reshape([Float64(flow_cov)], 1, 1) : Matrix{Float64}(flow_cov)
+    size(cov) == (d, d) || throw(DimensionMismatch("flow covariance must be $d by $d"))
+    all(isfinite, cov) && issymmetric(cov) || throw(ArgumentError("flow covariance must be finite and symmetric"))
+    return cov
 end
 
 function _compile_cache_checksum(bytes::Vector{UInt8})
@@ -614,7 +630,7 @@ function _bridge_trace_storage(directory, buffer_events, T, online_summaries=not
     return PDMPSamplers.StreamingTraceStorage(directory; buffer_events,
         write_events=enabled ? Bool(_rget(online_summaries, :write_events)) : true,
         online_batches=batches,
-        online_end_time=batches > 0 ? Float64(T) : NaN,
+        online_duration=batches > 0 ? Float64(T) : NaN,
         online_grid_spacing=enabled ? Float64(coalesce(_rget(online_summaries, :grid_spacing), NaN)) : NaN,
         online_warmup_batches=enabled ? Int(_control_value(online_summaries, :warmup_batches, 0)) : 0)
 end
@@ -672,25 +688,28 @@ end
 # Bridge functions for R-side estimators
 # ──────────────────────────────────────────────────────────────────────────────
 
-function r_discretize(chains::PDMPChains; dt::Union{Float64, Nothing} = nothing, chain::Int = 1)
-    trace = chains.traces[chain]
+# `chain = nothing` (R's `chain = NULL`) pools all chains; PDMPSamplers.jl
+# defines the pooling, so R and Julia give identical results.
+const _ChainArg = Union{Nothing, Int}
+
+function r_discretize(chains::PDMPChains; dt::Union{Float64, Nothing} = nothing, chain::_ChainArg = nothing)
     if isnothing(dt)
-        dt, _, _ = adaptive_dt(trace)
+        dt, _, _ = adaptive_dt(chains; chain)
     end
-    return Matrix(PDMPDiscretize(trace, dt))
+    return Matrix(PDMPDiscretize(chains, dt; chain))
 end
 
-r_mean(chains::PDMPChains; chain::Int = 1) = Statistics.mean(chains; chain)
-r_var(chains::PDMPChains; chain::Int = 1)  = Statistics.var(chains; chain)
-r_cov(chains::PDMPChains; chain::Int = 1)  = Statistics.cov(chains; chain)
-r_cor(chains::PDMPChains; chain::Int = 1)  = Statistics.cor(chains; chain)
+r_mean(chains::PDMPChains; chain::_ChainArg = nothing) = Statistics.mean(chains; chain)
+r_var(chains::PDMPChains; chain::_ChainArg = nothing)  = Statistics.var(chains; chain)
+r_cov(chains::PDMPChains; chain::_ChainArg = nothing)  = Statistics.cov(chains; chain)
+r_cor(chains::PDMPChains; chain::_ChainArg = nothing)  = Statistics.cor(chains; chain)
 
-function r_quantile(chains::PDMPChains, p::Float64; chain::Int = 1, coordinate::Int = -1)
+function r_quantile(chains::PDMPChains, p::Float64; chain::_ChainArg = nothing, coordinate::Int = -1)
     Statistics.quantile(chains, p; chain, coordinate)
 end
 
 """
-    r_quantile(chains, probabilities; chain=1, coordinate=-1)
+    r_quantile(chains, probabilities; chain=nothing, coordinate=-1)
 
 Compute several quantiles in one position-domain sweep per coordinate.  The
 scalar R bridge historically repeated the complete sweep for every requested
@@ -700,18 +719,17 @@ workspace before moving to the next coordinate so peak memory is bounded by
 one marginal rather than by the full parameter dimension.
 """
 function r_quantile(chains::PDMPChains, p::AbstractVector{<:Real};
-        chain::Int = 1, coordinate::Int = -1, gc_interval::Int=16)
+        chain::_ChainArg = nothing, coordinate::Int = -1, gc_interval::Int=16)
     gc_interval >= 1 || throw(ArgumentError("gc_interval must be positive"))
-    trace = chains.traces[chain]
     probabilities = collect(Float64, p)
     if coordinate != -1
-        return Statistics.quantile(trace, probabilities; coordinate)
+        return Statistics.quantile(chains, probabilities; coordinate, chain)
     end
 
-    d = length(first(trace).position)
+    d = length(first(chains.traces[1]).position)
     result = Matrix{Float64}(undef, length(probabilities), d)
     for j in 1:d
-        result[:, j] .= Statistics.quantile(trace, probabilities; coordinate=j)
+        result[:, j] .= Statistics.quantile(chains, probabilities; coordinate=j, chain)
         # Sweep events can be O(length(trace)) and are not reused by another
         # coordinate.  An explicit incremental collection prevents them from
         # accumulating until the enclosing all-coordinate call returns.
@@ -720,15 +738,15 @@ function r_quantile(chains::PDMPChains, p::AbstractVector{<:Real};
     return result
 end
 
-function r_median(chains::PDMPChains; chain::Int = 1, coordinate::Int = -1)
-    Statistics.median(chains.traces[chain]; coordinate)
+function r_median(chains::PDMPChains; chain::_ChainArg = nothing, coordinate::Int = -1)
+    Statistics.median(chains; chain, coordinate)
 end
 
-function r_cdf(chains::PDMPChains, q::Float64; chain::Int = 1, coordinate::Int)
+function r_cdf(chains::PDMPChains, q::Float64; chain::_ChainArg = nothing, coordinate::Int)
     cdf(chains, q; chain, coordinate)
 end
 
-function r_ess(chains::PDMPChains; chain::Int = 1, n_batches::Int = 0)
+function r_ess(chains::PDMPChains; chain::_ChainArg = nothing, n_batches::Int = 0)
     if n_batches > 0
         ess(chains; chain, n_batches)
     else
@@ -736,7 +754,7 @@ function r_ess(chains::PDMPChains; chain::Int = 1, n_batches::Int = 0)
     end
 end
 
-r_inclusion_probs(chains::PDMPChains; chain::Int = 1) = inclusion_probs(chains; chain)
+r_inclusion_probs(chains::PDMPChains; chain::_ChainArg = nothing) = inclusion_probs(chains; chain)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Transform construction and transformed estimators
@@ -759,29 +777,29 @@ function _build_transforms(specs::AbstractVector)
     end
 end
 
-function r_mean(chains::PDMPChains, specs::AbstractVector; chain::Int = 1)
+function r_mean(chains::PDMPChains, specs::AbstractVector; chain::_ChainArg = nothing)
     transforms = _build_transforms(specs)
-    Statistics.mean(chains.traces[chain], transforms)
+    Statistics.mean(chains, transforms; chain)
 end
 
-function r_var(chains::PDMPChains, specs::AbstractVector; chain::Int = 1)
+function r_var(chains::PDMPChains, specs::AbstractVector; chain::_ChainArg = nothing)
     transforms = _build_transforms(specs)
-    Statistics.var(chains.traces[chain], transforms)
+    Statistics.var(chains, transforms; chain)
 end
 
-function r_quantile(chains::PDMPChains, p::Float64, specs::AbstractVector; chain::Int = 1, coordinate::Int = -1)
+function r_quantile(chains::PDMPChains, p::Float64, specs::AbstractVector; chain::_ChainArg = nothing, coordinate::Int = -1)
     transforms = _build_transforms(specs)
-    Statistics.quantile(chains.traces[chain], p, transforms; coordinate)
+    Statistics.quantile(chains, p, transforms; coordinate, chain)
 end
 
-function r_median(chains::PDMPChains, specs::AbstractVector; chain::Int = 1, coordinate::Int = -1)
+function r_median(chains::PDMPChains, specs::AbstractVector; chain::_ChainArg = nothing, coordinate::Int = -1)
     transforms = _build_transforms(specs)
-    Statistics.median(chains.traces[chain], transforms; coordinate)
+    Statistics.median(chains, transforms; coordinate, chain)
 end
 
-function r_cdf(chains::PDMPChains, q::Float64, specs::AbstractVector; chain::Int = 1, coordinate::Int)
+function r_cdf(chains::PDMPChains, q::Float64, specs::AbstractVector; chain::_ChainArg = nothing, coordinate::Int)
     transforms = _build_transforms(specs)
-    cdf(chains.traces[chain], q, transforms; coordinate)
+    cdf(chains, q, transforms; coordinate, chain)
 end
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -868,6 +886,25 @@ function r_chain_sparse_event_velocities(chains::PDMPChains; chain::Int)
     Float64[e.velocity for e in chains.traces[chain].events]
 end
 
+# JuliaCall converts R vectors of length one to scalars, so skeleton fields of
+# a one-dimensional model, or of a chain with a single event, can arrive as
+# numbers rather than vectors. These helpers restore the expected shapes.
+_skeleton_vector(x::AbstractVector) = Vector{Float64}(x)
+_skeleton_vector(x::Real) = [Float64(x)]
+_skeleton_ints(x::AbstractVector) = Vector{Int}(x)
+_skeleton_ints(x::Real) = [Int(x)]
+_skeleton_mask(x::AbstractVector) = BitVector(x)
+_skeleton_mask(x::Real) = BitVector([Bool(x)])
+# A d × N matrix with d = 1 or N = 1 can arrive as a vector or a number;
+# `ncol` (the number of events, N) fixes its shape.
+_skeleton_matrix(::Type{T}, x::AbstractMatrix, ncol::Integer) where {T} = Matrix{T}(x)
+_skeleton_matrix(::Type{T}, x::Union{AbstractVector,Real}, ncol::Integer) where {T} =
+    reshape(T[x...], :, ncol)
+# A covariance is a d × d matrix, or its diagonal as a vector.
+_skeleton_covariance(x::AbstractMatrix) = Matrix{Float64}(x)
+_skeleton_covariance(x::AbstractVector) = Matrix(Diagonal(Vector{Float64}(x)))
+_skeleton_covariance(x::Real) = fill(Float64(x), 1, 1)
+
 function r_from_sparse_skeleton(
         initial_times_list::AbstractVector, initial_positions_list::AbstractVector,
         initial_velocities_list::AbstractVector, event_indices_list::AbstractVector,
@@ -879,18 +916,19 @@ function r_from_sparse_skeleton(
     sizehint!(traces, n)
     for i in 1:n
         initial_time     = Float64(initial_times_list[i])
-        initial_position = Vector{Float64}(initial_positions_list[i])
-        initial_velocity = Vector{Float64}(initial_velocities_list[i])
+        initial_position = _skeleton_vector(initial_positions_list[i])
+        initial_velocity = _skeleton_vector(initial_velocities_list[i])
         d = length(initial_position)
         is_boom = Bool(is_boomerang_list[i])
-        mu = Vector{Float64}(mu_list[i])
+        mu = _skeleton_vector(mu_list[i])
         flow = is_boom ? Boomerang(I(d), mu) : ZigZag(I(d), zeros(d))
         initial_state = PDMPEvent(initial_time, initial_position, initial_velocity)
+        # a chain without events has empty lists, which stay vectors
         events = PDMPSamplers.FactorizedEvent.(
-            Int.(event_indices_list[i]),
-            Float64.(event_times_list[i]),
-            Float64.(event_positions_list[i]),
-            Float64.(event_velocities_list[i]),
+            _skeleton_ints(event_indices_list[i]),
+            _skeleton_vector(event_times_list[i]),
+            _skeleton_vector(event_positions_list[i]),
+            _skeleton_vector(event_velocities_list[i]),
         )
         push!(traces, _r_factorized_trace(events, flow, initial_state))
     end
@@ -922,27 +960,24 @@ function r_from_streaming_skeleton(directory_list::AbstractVector,
     sizehint!(traces, n); sizehint!(initial_states, n)
     sizehint!(terminal_states, n)
     for i in 1:n
-        position0 = Vector{Float64}(initial_positions_list[i])
+        position0 = _skeleton_vector(initial_positions_list[i])
         d = length(position0)
-        raw_covariance = flow_cov_list[i]
-        covariance = raw_covariance isa AbstractVector ?
-            Matrix(Diagonal(Vector{Float64}(raw_covariance))) :
-            Matrix{Float64}(raw_covariance)
+        covariance = _skeleton_covariance(flow_cov_list[i])
         precision = inv(Symmetric(covariance))
-        mu = Vector{Float64}(mu_list[i])
+        mu = _skeleton_vector(mu_list[i])
         flow = Bool(is_boomerang_list[i]) ? Boomerang(precision, mu) :
             ZigZag(I(d), zeros(d))
         initial = PDMPSamplers.PDMPTerminalState(
             Float64(initial_times_list[i]), position0,
-            Vector{Float64}(initial_velocities_list[i]),
-            Vector{Float64}(initial_stored_velocities_list[i]),
-            BitVector(initial_free_masks_list[i]), flow)
+            _skeleton_vector(initial_velocities_list[i]),
+            _skeleton_vector(initial_stored_velocities_list[i]),
+            _skeleton_mask(initial_free_masks_list[i]), flow)
         terminal = PDMPSamplers.PDMPTerminalState(
             Float64(terminal_times_list[i]),
-            Vector{Float64}(terminal_positions_list[i]),
-            Vector{Float64}(terminal_velocities_list[i]),
-            Vector{Float64}(terminal_stored_velocities_list[i]),
-            BitVector(terminal_free_masks_list[i]), flow)
+            _skeleton_vector(terminal_positions_list[i]),
+            _skeleton_vector(terminal_velocities_list[i]),
+            _skeleton_vector(terminal_stored_velocities_list[i]),
+            _skeleton_mask(terminal_free_masks_list[i]), flow)
         directory = String(directory_list[i])
         chunk_count = Int(chunk_count_list[i])
         trace = PDMPSamplers.restore_streaming_trace(directory, chunk_count,
@@ -1033,14 +1068,14 @@ function r_from_skeleton(times_list::AbstractVector, positions_list::AbstractVec
     traces = PDMPTrace[]
     sizehint!(traces, n)
     for i in 1:n
-        times      = Vector{Float64}(times_list[i])
-        positions  = Matrix{Float64}(positions_list[i])
-        velocities = Matrix{Float64}(velocities_list[i])
+        times      = _skeleton_vector(times_list[i])
+        positions  = _skeleton_matrix(Float64, positions_list[i], length(times))
+        velocities = _skeleton_matrix(Float64, velocities_list[i], length(times))
         d = size(positions, 1)
         is_boom    = Bool(is_boomerang_list[i])
         is_mutable = Bool(is_mutable_boomerang_list[i])
-        mu         = Vector{Float64}(mu_list[i])
-        covariance = Matrix{Float64}(flow_cov_list[i])
+        mu         = _skeleton_vector(mu_list[i])
+        covariance = _skeleton_covariance(flow_cov_list[i])
         precision = inv(Symmetric(covariance))
         flow = if is_mutable
             MutableBoomerang(precision, mu)
@@ -1052,7 +1087,7 @@ function r_from_skeleton(times_list::AbstractVector, positions_list::AbstractVec
         masks = if isempty(free_masks_list[i])
             nothing
         else
-            Matrix{Bool}(free_masks_list[i])
+            _skeleton_matrix(Bool, free_masks_list[i], length(times))
         end
         masks === nothing || size(masks) == size(positions) ||
             throw(DimensionMismatch("free-mask dimensions must match positions"))
@@ -1382,6 +1417,7 @@ function r_pdmp_stan(
         can_stick = nothing,
         model_prior = nothing,
         parameter_prior = nothing,
+        release_rates = nothing,
         slab_prior = nothing,
         unc_names = String[],
         show_progress::Bool = true,
@@ -1426,7 +1462,7 @@ function r_pdmp_stan(
     alg0 = build_algorithm(algorithm_type; control, c0, d, grid_n, grid_t_max, curvature_backend,
         grid_bound, grid_curvature_bound)
     alg = _build_sticky_event_algorithm(alg0, sticky, model_prior,
-        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names_vec)
+        parameter_prior_vec, slab_prior, can_stick_vec, flow, unc_names_vec; release_rates)
 
     sbopts = SupportBoundaryOptions(;
         detect_boundaries = support_boundary_mode != "error",
@@ -1502,6 +1538,7 @@ function r_pdmp_custom(
         c0::Float64 = 1e-2,
         grid_n::Int = 30,
         grid_t_max::Float64 = 2.0,
+        curvature_backend::String = "auto",
         grid_bound::String = "value_quadratic",
         grid_curvature_bound::Union{Nothing,Float64} = nothing,
         t0::Float64 = 0.0,
@@ -1513,6 +1550,7 @@ function r_pdmp_custom(
         can_stick = nothing,
         model_prior = nothing,
         parameter_prior = nothing,
+        release_rates = nothing,
         slab_prior = nothing,
         show_progress::Bool = true,
         n_chains::Int = 1,
@@ -1570,9 +1608,9 @@ function r_pdmp_custom(
     flow = build_flow(flow_type, prec, flow_mean_vec; control, adaptive_scheme, refresh_rate)
     initial_refresh_rate = try Float64(PDMPSamplers.refresh_rate(flow)) catch; NaN end
     alg0 = build_algorithm(algorithm_type; control, c0, d, grid_n, grid_t_max,
-        grid_bound, grid_curvature_bound)
+        curvature_backend, grid_bound, grid_curvature_bound)
     alg = isnothing(slab_prior) ?
-        wrap_sticky(alg0, sticky, model_prior, parameter_prior_vec, can_stick_vec) :
+        wrap_sticky(alg0, sticky, model_prior, parameter_prior_vec, can_stick_vec; release_rates) :
         wrap_dependent_sticky(alg0, sticky, model_prior, slab_prior, can_stick_vec, flow)
 
     sbopts = SupportBoundaryOptions(;
@@ -1728,7 +1766,7 @@ function _run_subsampling_brms_subsampled(lib_path_std::String,
         adaptive_scheme::String, discretize_dt::Float64,
         show_progress::Bool, n_chains::Int, threaded::Bool,
         seed::Union{Integer,Nothing}, compute_lp::Bool,
-        curvature_backend::String, sticky::Bool, can_stick, model_prior, parameter_prior,
+        curvature_backend::String, sticky::Bool, can_stick, model_prior, parameter_prior, release_rates=nothing,
         n_anchor_updates::Int, use_anchor_bank::Bool, bank_capacity::Int,
         use_hcv::Bool)
 
@@ -1769,12 +1807,12 @@ function _run_subsampling_brms_subsampled(lib_path_std::String,
         end
     end
 
-    prec = inv(Symmetric(_as_flow_cov(flow_cov, d)))
+    prec = _to_precision(_as_flow_cov(flow_cov, d), d)
     flow = build_flow(flow_type, prec, fmean; control, adaptive_scheme)
     initial_refresh_rate = try Float64(PDMPSamplers.refresh_rate(flow)) catch; NaN end
     alg = build_algorithm(algorithm_type; control, c0, d, grid_n, grid_t_max,
         curvature_backend, grid_bound, grid_curvature_bound)
-    alg = wrap_sticky(alg, sticky, model_prior, parameter_prior, can_stick)
+    alg = wrap_sticky(alg, sticky, model_prior, parameter_prior, can_stick; release_rates)
     if anchor_capacity == 0
         chains = pdmp_sample(anchor, flow, models, alg, t0, T, t_warmup;
             progress=show_progress, threaded, seed,
@@ -1855,9 +1893,10 @@ function r_pdmp_brms_subsampling(
         compute_lp::Bool = false,
         curvature_backend::String = "exact",
         sticky::Bool = false,
-        can_stick::Union{AbstractVector{Bool}, Nothing} = nothing,
+        can_stick = nothing,
         model_prior = nothing,
-        parameter_prior::Union{AbstractVector{Float64}, Nothing} = nothing,
+        parameter_prior = nothing,
+        release_rates = nothing,
         n_anchor_updates::Int = 0,
         use_anchor_bank::Bool = false,
         bank_capacity::Int = 20,
@@ -1872,6 +1911,10 @@ function r_pdmp_brms_subsampling(
     indices = Vector{Int}[_as_subsampling_predictor_indices(active)
         for active in _subsampling_collection_values(predictor_indices)]
     d = Int(predictor_dimension)
+    # JuliaCall converts one-element R vectors to scalars. Normalize them
+    # before passing them to the shared sticky algorithm constructor.
+    can_stick_vec = _as_bool_vector(can_stick)
+    parameter_prior_vec = isnothing(parameter_prior) ? nothing : _as_float_vector(parameter_prior)
 
     return _run_subsampling_brms_subsampled(
         lib_path_std, data_full_file, data_prior_file, N_int, m,
@@ -1882,7 +1925,8 @@ function r_pdmp_brms_subsampling(
         flow_mean, flow_cov, output_csv; control,
         c0, grid_n, grid_t_max, grid_bound, grid_curvature_bound, t0, T, t_warmup,
         adaptive_scheme, discretize_dt, show_progress, n_chains, threaded,
-        seed, compute_lp, curvature_backend, sticky, can_stick, model_prior, parameter_prior,
+        seed, compute_lp, curvature_backend, sticky, can_stick=can_stick_vec,
+        model_prior, parameter_prior=parameter_prior_vec, release_rates,
         n_anchor_updates, use_anchor_bank, bank_capacity, use_hcv)
 end
 
@@ -1914,6 +1958,7 @@ function r_pdmp_stan_for_brms(
         can_stick = nothing,
         model_prior = nothing,
         parameter_prior = nothing,
+        release_rates = nothing,
         slab_prior = nothing,
         unc_names = String[]
     )
@@ -1939,7 +1984,7 @@ function r_pdmp_stan_for_brms(
     alg0 = build_algorithm(algorithm_type; control, c0, d, grid_n, grid_t_max,
         curvature_backend, grid_bound, grid_curvature_bound)
     alg = isnothing(slab_prior) ?
-        wrap_sticky(alg0, sticky, model_prior, parameter_prior_vec, can_stick_vec) :
+        wrap_sticky(alg0, sticky, model_prior, parameter_prior_vec, can_stick_vec; release_rates) :
         wrap_dependent_sticky(alg0, sticky, model_prior, slab_prior, can_stick_vec, flow, unc_names_vec)
 
     chains = pdmp_sample(d, flow, model, alg, t0, T, t_warmup;
@@ -1960,6 +2005,7 @@ function r_pdmp_stan_for_brms(
             incl[i] = inclusion_probs(chains; chain=i)
         end
         result["inclusion_probs"] = incl
+        result["inclusion_probs_pooled"] = inclusion_probs(chains)
     end
     return result
 end

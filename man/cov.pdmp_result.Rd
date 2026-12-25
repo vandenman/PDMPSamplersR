@@ -4,12 +4,13 @@
 \alias{cov.pdmp_result}
 \title{Continuous-time covariance of PDMP trace}
 \usage{
-\method{cov}{pdmp_result}(x, chain = 1L, ...)
+\method{cov}{pdmp_result}(x, chain = NULL, ...)
 }
 \arguments{
 \item{x}{A \code{pdmp_result} object.}
 
-\item{chain}{Integer, which chain to use (default: 1).}
+\item{chain}{Integer, which chain to use, or \code{NULL} to pool all
+chains (default: \code{NULL}).}
 
 \item{...}{Ignored.}
 }
@@ -17,5 +18,6 @@
 Numeric matrix of size \code{x$d} by \code{x$d}.
 }
 \description{
-Continuous-time covariance of PDMP trace
+When \code{chain = NULL}, the chains are pooled as for
+\code{\link{var.pdmp_result}}.
 }

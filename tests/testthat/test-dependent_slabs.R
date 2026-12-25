@@ -75,20 +75,30 @@ test_that("slab_prior requires sticky and reconciles coef with can_stick", {
   expect_equal(params$can_stick, c(FALSE, TRUE, TRUE, FALSE))
   expect_equal(params$model_prior$prob, c(0.2, 0.8))
 
-  expect_error(
-    PDMPSamplersR:::validate_pdmp_params(
-      d, "ZigZag", "GridThinningStrategy", 10,
-      sticky = TRUE, can_stick = c(FALSE, TRUE, FALSE, FALSE),
-      model_prior = bernoulli(c(0.2, 0.8)),
-      slab_prior = slab
-    ),
-    "subset"
+  fixed <- PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10,
+    sticky = TRUE, can_stick = c(FALSE, TRUE, FALSE, FALSE),
+    model_prior = bernoulli(c(.5, 1)), slab_prior = slab
   )
+  expect_identical(fixed$can_stick, c(FALSE, TRUE, FALSE, FALSE))
+  inferred <- PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10, sticky = TRUE,
+    model_prior = bernoulli(c(.5, 1)), slab_prior = slab
+  )
+  expect_identical(inferred$can_stick, fixed$can_stick)
+  expect_error(PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10,
+    sticky = TRUE, can_stick = c(TRUE, TRUE, FALSE, FALSE),
+    model_prior = bernoulli(0.5), slab_prior = slab), "subset")
+  expect_error(PDMPSamplersR:::validate_pdmp_params(
+    d, "ZigZag", "GridThinningStrategy", 10, sticky = TRUE,
+    can_stick = c(FALSE, TRUE, TRUE, FALSE), model_prior = bernoulli(c(.5, 1)),
+    slab_prior = slab), "probability one")
 
   expect_error(
     PDMPSamplersR:::validate_pdmp_params(
       d, "ZigZag", "GridThinningStrategy", 10,
-      sticky = TRUE, can_stick = c(TRUE, TRUE, FALSE, FALSE),
+      sticky = TRUE, can_stick = c(TRUE, FALSE, FALSE, FALSE),
       model_prior = bernoulli(0.5),
       slab_prior = loglinear_gaussian_scale_slab(0, logscale = 1,
         logscale_design = matrix(1, 1, 1), coef = 1)
@@ -125,19 +135,11 @@ test_that("public custom-gradient dependent slab path can run a tiny chain", {
   skip_on_cran()
   skip_if_no_pdmp_julia_backend()
 
-  result <- pdmp_sample(
-    function(x) x,
-    d = 2,
-    flow = "ZigZag",
-    algorithm = "GridThinningStrategy",
-    T = 1,
-    sticky = TRUE,
-    can_stick = c(TRUE, TRUE),
-    model_prior = bernoulli(0.5),
-    slab_prior = dense_gaussian_slab(c(0, 0), diag(2)),
-    show_progress = FALSE,
-    materialize = FALSE
-  )
+  result <- pdmp_sample(pdmp_model(2, function(x) x), zigzag(),
+    aggregate_sticky(grid_thinning_strategy(N = 30L), bernoulli(0.5),
+      dense_gaussian_slab(c(0, 0), diag(2)),
+      can_stick = c(TRUE, TRUE)),
+    T = 1, show_progress = FALSE, materialize = FALSE)
   expect_s3_class(result, "pdmp_result")
 })
 
@@ -146,7 +148,7 @@ test_that("dependent slabs run through AdaptiveBoomerang warmup and sampling", {
   skip_if_no_pdmp_julia_backend()
 
   run_chain <- function(scheme, seed, n_chains = 1L) {
-    pdmp_sample(
+    PDMPSamplersR:::.pdmp_sample_manual(
       function(x) 2 * x,
       d = 2,
       flow = "AdaptiveBoomerang",
@@ -193,7 +195,7 @@ test_that("dependent slabs run through AdaptiveBoomerang warmup and sampling", {
 
 test_that("Stan-backed dependent slabs validate files before Julia", {
   expect_error(
-    pdmp_sample_from_stanmodel(
+    PDMPSamplersR:::.pdmp_sample_stan(
       "missing.stan", "missing.json",
       sticky = TRUE,
       algorithm = "GridThinningStrategy",

@@ -25,7 +25,7 @@ stan_compile_options(
 A compilation options list.
 }
 \description{
-Pass as \code{compile_options} to \code{\link[=pdmp_sample_from_stanmodel]{pdmp_sample_from_stanmodel()}}, \code{\link[=brm_pdmp]{brm_pdmp()}}
+Pass as \code{compile_options} to \code{\link[=pdmp_model]{pdmp_model()}}, \code{\link[=brm_pdmp]{brm_pdmp()}}
 or \code{\link[=compile_pdmp_stan_model]{compile_pdmp_stan_model()}}. Existing compiled libraries can be reused;
 use a separate cache directory when changing toolchains.
 }
